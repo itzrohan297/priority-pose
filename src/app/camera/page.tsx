@@ -1,6 +1,7 @@
 "use client";
 
 import { useState, useRef, useEffect, useCallback, Suspense } from "react";
+import Image from "next/image";
 import { useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
@@ -91,6 +92,8 @@ function CameraStudioContent() {
   const [countdown, setCountdown] = useState<number | null>(null);
   const [selectedTimer, setSelectedTimer] = useState<3 | 5 | 10>(3);
   const [score, setScore] = useState(0);
+  const [scoreConfidence, setScoreConfidence] = useState(0);
+  const [isScoreAvailable, setIsScoreAvailable] = useState(false);
   const [feedback, setFeedback] = useState<string[]>([]);
   const [framingInfo, setFramingInfo] = useState<FramingGuidance | null>(null);
   const [classification, setClassification] = useState<PoseClassification | null>(null);
@@ -112,8 +115,11 @@ function CameraStudioContent() {
   const overlayCanvasRef = useRef<HTMLCanvasElement>(null);  // visible — for skeleton & HUD
   const streamRef = useRef<MediaStream | null>(null);
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
+  const flipTimeoutRef = useRef<ReturnType<typeof setTimeout> | null>(null);
   const lastChimeTimeRef = useRef<number>(0);
   const lumaCheckCounterRef = useRef<number>(0);
+  const lastUiUpdateRef = useRef<number>(0);
+  const latestScoreRef = useRef<number>(0);
 
   // ── Pose detection result handler ──────────────────────────────────────────
   const handlePoseResult = useCallback((result: PoseResult) => {
@@ -143,15 +149,13 @@ function CameraStudioContent() {
     const refLms = selectedPose ? getReferenceLandmarksForPose(selectedPose.slug) : undefined;
     const mirrored = facing === "user" && isMirrored;
 
-    // Draw Dotted Target Skeleton overlay
-    if (showTargetSkeleton && refLms) {
-      drawDottedTargetSkeleton(ctx, refLms, mirrored, overlayCanvas.width, overlayCanvas.height, score >= 80);
-    }
-
     const lms = result.landmarks?.[0];
     if (!lms || lms.length === 0) {
+      latestScoreRef.current = 0;
       setLandmarksVisible(false);
       setScore(0);
+      setScoreConfidence(0);
+      setIsScoreAvailable(false);
       setFeedback(["Step back into frame so your body is visible"]);
       setFramingInfo(null);
       setOccludedLimbs([]);
@@ -160,29 +164,45 @@ function CameraStudioContent() {
 
     setLandmarksVisible(true);
 
-    // Draw real detected user skeleton
-    if (showUserSkeleton) {
-      const userColor = score >= 80 ? "rgba(16, 185, 129, 0.9)" : "rgba(201, 169, 110, 0.85)";
-      const userDotColor = score >= 80 ? "rgba(16, 185, 129, 1.0)" : "rgba(201, 169, 110, 1.0)";
-      drawSkeleton(ctx, lms, mirrored, overlayCanvas.width, overlayCanvas.height, userColor, userDotColor);
-    }
-
     // Compute real pose score against target reference pose
+    let currentScore = 0;
     if (cameraActive) {
-      const { score: s, feedback: fb, framing, classification: cls, occludedLimbs: occ } = computePoseScore(lms, refLms);
-      setScore(s);
-      setFeedback(fb);
-      if (framing) setFramingInfo(framing);
-      if (cls) setClassification(cls);
-      if (occ) setOccludedLimbs(occ);
+      const { score: s, scoreConfidence: sConf, isScoreAvailable: sAvail, feedback: fb, framing, classification: cls, occludedLimbs: occ } = computePoseScore(lms, refLms);
+      currentScore = s;
+      latestScoreRef.current = s;
+
+      const now = Date.now();
+      // Throttle React state updates to ~180ms or upon abrupt tracking drop to prevent render churn
+      if (now - lastUiUpdateRef.current >= 180 || (s === 0 && latestScoreRef.current !== 0)) {
+        lastUiUpdateRef.current = now;
+        setScore(s);
+        setScoreConfidence(sConf);
+        setIsScoreAvailable(sAvail);
+        setFeedback(fb);
+        if (framing) setFramingInfo(framing);
+        if (cls) setClassification(cls);
+        if (occ) setOccludedLimbs(occ);
+      }
 
       // Play chime if user enters high-alignment zone
-      if (s >= 85 && soundEnabled && Date.now() - lastChimeTimeRef.current > 4000) {
+      if (s >= 85 && soundEnabled && now - lastChimeTimeRef.current > 4000) {
         playAlignmentChime();
-        lastChimeTimeRef.current = Date.now();
+        lastChimeTimeRef.current = now;
       }
     }
-  }, [showTargetSkeleton, showUserSkeleton, facing, isMirrored, selectedPose, cameraActive, score, soundEnabled]);
+
+    // Draw Dotted Target Skeleton overlay
+    if (showTargetSkeleton && refLms) {
+      drawDottedTargetSkeleton(ctx, refLms, mirrored, overlayCanvas.width, overlayCanvas.height, currentScore >= 80);
+    }
+
+    // Draw real detected user skeleton
+    if (showUserSkeleton) {
+      const userColor = currentScore >= 80 ? "rgba(16, 185, 129, 0.9)" : "rgba(201, 169, 110, 0.85)";
+      const userDotColor = currentScore >= 80 ? "rgba(16, 185, 129, 1.0)" : "rgba(201, 169, 110, 1.0)";
+      drawSkeleton(ctx, lms, mirrored, overlayCanvas.width, overlayCanvas.height, userColor, userDotColor);
+    }
+  }, [showTargetSkeleton, showUserSkeleton, facing, isMirrored, selectedPose, cameraActive, soundEnabled]);
 
   // ── MediaPipe hook ─────────────────────────────────────────────────────────
   const { status: detectorStatus, error: detectorError } = useMediaPipe({
@@ -238,12 +258,22 @@ function CameraStudioContent() {
     if (videoRef.current) videoRef.current.srcObject = null;
     setCameraActive(false);
     setCapturedImage(null);
-    if (countdownRef.current) clearInterval(countdownRef.current);
+    if (countdownRef.current) {
+      clearInterval(countdownRef.current);
+      countdownRef.current = null;
+    }
+    if (flipTimeoutRef.current) {
+      clearTimeout(flipTimeoutRef.current);
+      flipTimeoutRef.current = null;
+    }
     setCountdown(null);
     setScore(0);
+    setScoreConfidence(0);
+    setIsScoreAvailable(false);
     setFeedback([]);
     setLandmarksVisible(false);
     setFramingInfo(null);
+    latestScoreRef.current = 0;
 
     const oc = overlayCanvasRef.current;
     if (oc) oc.getContext("2d")?.clearRect(0, 0, oc.width, oc.height);
@@ -254,7 +284,8 @@ function CameraStudioContent() {
     stopCamera();
     setFacing(newFacing);
     setIsMirrored(newFacing === "user");
-    setTimeout(() => {
+    if (flipTimeoutRef.current) clearTimeout(flipTimeoutRef.current);
+    flipTimeoutRef.current = setTimeout(() => {
       startCamera();
     }, 100);
   };
@@ -312,7 +343,13 @@ function CameraStudioContent() {
   };
 
   // Cleanup on unmount
-  useEffect(() => { return stopCamera; }, [stopCamera]);
+  useEffect(() => {
+    return () => {
+      if (flipTimeoutRef.current) clearTimeout(flipTimeoutRef.current);
+      if (countdownRef.current) clearInterval(countdownRef.current);
+      stopCamera();
+    };
+  }, [stopCamera]);
 
   // Window resize handler for overlay canvas
   useEffect(() => {
@@ -440,9 +477,12 @@ function CameraStudioContent() {
 
             {/* Captured Photo View */}
             {capturedImage && (
-              <img
+              <Image
+                unoptimized
                 src={capturedImage}
                 alt="Captured photography pose"
+                width={1280}
+                height={720}
                 style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
               />
             )}
@@ -526,10 +566,10 @@ function CameraStudioContent() {
               <div style={{ position: "absolute", top: "1.25rem", left: "1.25rem", zIndex: 30 }}>
                 <div style={{
                   background: "rgba(10,10,12,0.88)", backdropFilter: "blur(14px)",
-                  border: `1.5px solid ${getScoreColor(score)}`,
+                  border: `1.5px solid ${isScoreAvailable ? getScoreColor(score) : "rgba(255,255,255,0.2)"}`,
                   borderRadius: "14px", padding: "0.65rem 1rem",
                   display: "flex", alignItems: "center", gap: "0.75rem",
-                  boxShadow: `0 4px 20px ${score >= 80 ? "rgba(16,185,129,0.25)" : "rgba(0,0,0,0.5)"}`,
+                  boxShadow: `0 4px 20px ${isScoreAvailable && score >= 80 ? "rgba(16,185,129,0.25)" : "rgba(0,0,0,0.5)"}`,
                 }}>
                   <div style={{ position: "relative", width: "42px", height: "42px", display: "flex", alignItems: "center", justifyContent: "center" }}>
                     <svg viewBox="0 0 36 36" style={{ width: "100%", height: "100%", transform: "rotate(-90deg)" }}>
@@ -539,21 +579,26 @@ function CameraStudioContent() {
                       />
                       <path
                         d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
-                        fill="none" stroke={getScoreColor(score)} strokeWidth="3"
-                        strokeDasharray={`${score}, 100`}
+                        fill="none" stroke={isScoreAvailable ? getScoreColor(score) : "rgba(255,255,255,0.3)"} strokeWidth="3"
+                        strokeDasharray={`${isScoreAvailable ? score : 0}, 100`}
                       />
                     </svg>
-                    <span style={{ position: "absolute", fontSize: "0.78rem", fontWeight: 800, color: getScoreColor(score) }}>
-                      {score}%
+                    <span style={{ position: "absolute", fontSize: "0.78rem", fontWeight: 800, color: isScoreAvailable ? getScoreColor(score) : "rgba(255,255,255,0.6)" }}>
+                      {isScoreAvailable ? `${score}%` : "—"}
                     </span>
                   </div>
                   <div>
                     <div style={{ fontSize: "0.7rem", color: "rgba(255,255,255,0.5)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
-                      Pose Match
+                      {isScoreAvailable ? "Pose Match" : "Positioning"}
                     </div>
-                    <div style={{ fontSize: "0.82rem", fontWeight: 700, color: getScoreColor(score) }}>
-                      {score >= 85 ? "Perfect Alignment" : score >= 70 ? "Good Match" : score >= 50 ? "Adjusting Pose" : "Step Into Silhouette"}
+                    <div style={{ fontSize: "0.82rem", fontWeight: 700, color: isScoreAvailable ? getScoreColor(score) : "rgba(255,255,255,0.7)" }}>
+                      {!isScoreAvailable ? "Aligning Pose…" : score >= 85 ? "Perfect Alignment" : score >= 70 ? "Good Match" : score >= 50 ? "Adjusting Pose" : "Step Into Silhouette"}
                     </div>
+                    {isScoreAvailable && scoreConfidence > 0 && (
+                      <div style={{ fontSize: "0.62rem", color: "rgba(201,169,110,0.8)", marginTop: "2px" }}>
+                        Confidence: {Math.round(scoreConfidence * 100)}%
+                      </div>
+                    )}
                   </div>
                 </div>
               </div>
@@ -585,10 +630,12 @@ function CameraStudioContent() {
                   background: "#000",
                 }}
               >
-                <img
+                <Image
                   src={selectedPose.imageUrl}
                   alt={selectedPose.name}
-                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                  fill
+                  sizes="125px"
+                  style={{ objectFit: "cover" }}
                 />
                 <div style={{
                   position: "absolute", bottom: 0, insetInline: 0,
@@ -768,10 +815,12 @@ function CameraStudioContent() {
                 <div style={{ display: "grid", gridTemplateColumns: "80px 1fr", gap: "0.85rem", padding: "0.75rem", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "10px" }}>
                   <div style={{ height: "110px", borderRadius: "8px", overflow: "hidden", background: "#000", position: "relative" }}>
                     {selectedPose.imageUrl ? (
-                      <img
+                      <Image
                         src={selectedPose.imageUrl}
                         alt={selectedPose.name}
-                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                        fill
+                        sizes="80px"
+                        style={{ objectFit: "cover" }}
                       />
                     ) : (
                       <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--color-accent, #c9a96e)" }}>
@@ -817,9 +866,9 @@ function CameraStudioContent() {
                         borderRadius: "8px", cursor: "pointer", textAlign: "left",
                       }}
                     >
-                      <div style={{ width: "42px", height: "54px", flexShrink: 0, borderRadius: "6px", overflow: "hidden", background: "#000" }}>
+                      <div style={{ width: "42px", height: "54px", flexShrink: 0, borderRadius: "6px", overflow: "hidden", background: "#000", position: "relative" }}>
                         {pose.imageUrl ? (
-                          <img src={pose.imageUrl} alt={pose.name} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                          <Image src={pose.imageUrl} alt={pose.name} fill sizes="42px" style={{ objectFit: "cover" }} />
                         ) : (
                           <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--color-accent, #c9a96e)" }}>
                             <User size={16} />

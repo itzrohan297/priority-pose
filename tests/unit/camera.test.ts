@@ -353,6 +353,72 @@ describe("Camera Studio & Pose Matcher", () => {
     });
   });
 
+  describe("Honest Edge Cases: Asymmetric Occlusion & Score Availability", () => {
+    it("detects asymmetric ankle occlusion (one missing ankle) and flags it in completeness", () => {
+      // Left ankle is visible (0.95), right ankle is occluded/off-frame (0.05)
+      const oneAnkleMissing = REF_STANDING_CONFIDENT.map((lm, idx) =>
+        idx === LM.RIGHT_ANKLE ? { ...lm, visibility: 0.05 } : lm
+      );
+
+      const completeness = checkBodyCompleteness(oneAnkleMissing, REF_STANDING_CONFIDENT);
+      expect(completeness.isComplete).toBe(false);
+      expect(completeness.reason).toContain("Right ankle occluded");
+
+      const match = comparePoseToReference(oneAnkleMissing, REF_STANDING_CONFIDENT);
+      expect(match.score).toBe(0);
+      expect(match.isScoreAvailable).toBe(false);
+      expect(match.scoreConfidence).toBe(0);
+      expect(match.feedback[0]).toContain("Right ankle occluded");
+    });
+
+    it("detects asymmetric wrist occlusion (one missing wrist) and flags it honestly", () => {
+      // Left wrist is visible, right wrist and right elbow are occluded
+      const oneWristMissing = REF_STANDING_CONFIDENT.map((lm, idx) =>
+        idx === LM.RIGHT_WRIST || idx === LM.RIGHT_ELBOW ? { ...lm, visibility: 0.05 } : lm
+      );
+
+      const completeness = checkBodyCompleteness(oneWristMissing, REF_STANDING_CONFIDENT);
+      expect(completeness.isComplete).toBe(false);
+      expect(completeness.reason).toContain("Right arm/wrist occluded");
+
+      const match = comparePoseToReference(oneWristMissing, REF_STANDING_CONFIDENT);
+      expect(match.score).toBe(0);
+      expect(match.isScoreAvailable).toBe(false);
+    });
+
+    it("does not count low-visibility (< 0.45) detected joints toward matching score", () => {
+      // Set left elbow to low confidence (0.35)
+      const lowConfidenceJoint = REF_STANDING_CONFIDENT.map((lm, idx) =>
+        idx === LM.LEFT_ELBOW ? { ...lm, visibility: 0.35 } : lm
+      );
+
+      const match = comparePoseToReference(lowConfidenceJoint, REF_STANDING_CONFIDENT);
+      // leftElbow should not be counted as a valid matched joint
+      expect(match.jointDifferences.leftElbow).toBeUndefined();
+    });
+
+    it("provides transparent scoreConfidence and isScoreAvailable fields on perfect alignment", () => {
+      const match = comparePoseToReference(REF_STANDING_CONFIDENT, REF_STANDING_CONFIDENT);
+      expect(match.isScoreAvailable).toBe(true);
+      expect(match.scoreConfidence).toBeGreaterThanOrEqual(0.8);
+      expect(match.score).toBeGreaterThanOrEqual(90);
+    });
+
+    it("correctly identifies asymmetric limb occlusions in detectOccludedLimbs", () => {
+      const rightAnkleOccluded = REF_STANDING_CONFIDENT.map((lm, idx) =>
+        idx === LM.RIGHT_ANKLE ? { ...lm, visibility: 0.1 } : lm
+      );
+      const occlusionsAnkle = detectOccludedLimbs(rightAnkleOccluded);
+      expect(occlusionsAnkle).toContain("Right foot / ankle occluded");
+
+      const leftWristOccluded = REF_STANDING_CONFIDENT.map((lm, idx) =>
+        idx === LM.LEFT_WRIST ? { ...lm, visibility: 0.1 } : lm
+      );
+      const occlusionsWrist = detectOccludedLimbs(leftWristOccluded);
+      expect(occlusionsWrist).toContain("Left wrist / hand occluded");
+    });
+  });
+
   describe("Canvas & Drawing Utilities", () => {
     it("executes drawDottedTargetSkeleton without errors on canvas mock", () => {
       const mockCtx = {

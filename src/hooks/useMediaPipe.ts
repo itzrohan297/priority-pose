@@ -163,7 +163,18 @@ export function useMediaPipe({ enabled, videoRef, onResult }: UseMediaPipeOption
     }
 
     load();
-    return () => { cancelled = true; stopDetection(); };
+    return () => {
+      cancelled = true;
+      stopDetection();
+      if (landmarkerRef.current) {
+        try {
+          (landmarkerRef.current as { close?: () => void })?.close?.();
+        } catch {
+          // Ignore
+        }
+        landmarkerRef.current = null;
+      }
+    };
   }, [enabled, stopDetection]);
 
   // Detection loop
@@ -207,20 +218,25 @@ export function useMediaPipe({ enabled, videoRef, onResult }: UseMediaPipeOption
     }
 
     // Wait briefly for video to be truly playing
+    let onPlayHandler: (() => void) | null = null;
     const tid = setTimeout(() => {
       if (video && video.readyState >= 2) {
         rafRef.current = requestAnimationFrame(detect);
       } else {
-        const onPlay = () => {
+        onPlayHandler = () => {
           rafRef.current = requestAnimationFrame(detect);
-          video?.removeEventListener("playing", onPlay);
+          video?.removeEventListener("playing", onPlayHandler!);
+          onPlayHandler = null;
         };
-        video?.addEventListener("playing", onPlay);
+        video?.addEventListener("playing", onPlayHandler);
       }
     }, 500);
 
     return () => {
       clearTimeout(tid);
+      if (onPlayHandler && video) {
+        video.removeEventListener("playing", onPlayHandler);
+      }
       stopDetection();
     };
   }, [status, enabled, videoRef, onResult, stopDetection]);
@@ -450,6 +466,8 @@ export function computePoseScore(
   reference?: Landmark[]
 ): {
   score: number;
+  scoreConfidence: number;
+  isScoreAvailable: boolean;
   feedback: string[];
   classification?: PoseClassification;
   isCompleteBody?: boolean;
@@ -459,6 +477,8 @@ export function computePoseScore(
   const result = comparePoseToReference(detected, reference);
   return {
     score: result.score,
+    scoreConfidence: result.scoreConfidence,
+    isScoreAvailable: result.isScoreAvailable,
     feedback: result.feedback,
     classification: result.classification,
     isCompleteBody: result.isCompleteBody,

@@ -87,6 +87,8 @@ export interface JointAngleSet {
 
 export interface PoseMatchResult {
   score: number;                     // 0..100 (0 when measurements cannot be evaluated honestly)
+  scoreConfidence: number;           // 0..1 confidence of the calculated score
+  isScoreAvailable: boolean;         // false when critical measurements cannot be evaluated
   feedback: string[];                // Actionable advice
   isCompleteBody: boolean;           // True if enough key landmarks are visible
   classification: PoseClassification;
@@ -451,10 +453,36 @@ export function detectOccludedLimbs(landmarks: Landmark[]): string[] {
   const la = landmarks[LM.LEFT_ANKLE];
   const ra = landmarks[LM.RIGHT_ANKLE];
 
-  if (!isVisible(lw) && !isVisible(le)) occlusions.push("Left arm occluded");
-  if (!isVisible(rw) && !isVisible(re)) occlusions.push("Right arm occluded");
-  if (!isVisible(lk) && !isVisible(rk)) occlusions.push("Knees / lower body occluded");
-  if (!isVisible(la) && !isVisible(ra) && (isVisible(lk) || isVisible(rk))) occlusions.push("Feet / ankles not visible");
+  // Arms:
+  if (!isVisible(lw) && !isVisible(le)) {
+    occlusions.push("Left arm occluded");
+  } else if (!isVisible(lw)) {
+    occlusions.push("Left wrist / hand occluded");
+  }
+
+  if (!isVisible(rw) && !isVisible(re)) {
+    occlusions.push("Right arm occluded");
+  } else if (!isVisible(rw)) {
+    occlusions.push("Right wrist / hand occluded");
+  }
+
+  // Knees / lower body:
+  if (!isVisible(lk) && !isVisible(rk)) {
+    occlusions.push("Knees / lower body occluded");
+  } else if (!isVisible(lk)) {
+    occlusions.push("Left knee occluded");
+  } else if (!isVisible(rk)) {
+    occlusions.push("Right knee occluded");
+  }
+
+  // Feet / ankles:
+  if (!isVisible(la) && !isVisible(ra) && (isVisible(lk) || isVisible(rk))) {
+    occlusions.push("Feet / ankles not visible");
+  } else if (!isVisible(la) && isVisible(ra)) {
+    occlusions.push("Left foot / ankle occluded");
+  } else if (!isVisible(ra) && isVisible(la)) {
+    occlusions.push("Right foot / ankle occluded");
+  }
 
   return occlusions;
 }
@@ -595,23 +623,76 @@ export function checkBodyCompleteness(
 
   // Pose-specific completeness check against reference requirements
   if (reference && reference.length >= 25) {
-    const refRequiresKnees = (reference[LM.LEFT_KNEE]?.visibility ?? 0) > 0.3 || (reference[LM.RIGHT_KNEE]?.visibility ?? 0) > 0.3;
-    const refRequiresAnkles = (reference[LM.LEFT_ANKLE]?.visibility ?? 0) > 0.3 || (reference[LM.RIGHT_ANKLE]?.visibility ?? 0) > 0.3;
+    const refRequiresLeftKnee = (reference[LM.LEFT_KNEE]?.visibility ?? 0) >= 0.5;
+    const refRequiresRightKnee = (reference[LM.RIGHT_KNEE]?.visibility ?? 0) >= 0.5;
+    const refRequiresLeftAnkle = (reference[LM.LEFT_ANKLE]?.visibility ?? 0) >= 0.5;
+    const refRequiresRightAnkle = (reference[LM.RIGHT_ANKLE]?.visibility ?? 0) >= 0.5;
 
-    if (refRequiresKnees || refRequiresAnkles) {
-      const userHasKnees = isVisible(landmarks[LM.LEFT_KNEE], 0.35) || isVisible(landmarks[LM.RIGHT_KNEE], 0.35);
-      const userHasAnkles = isVisible(landmarks[LM.LEFT_ANKLE], 0.35) || isVisible(landmarks[LM.RIGHT_ANKLE], 0.35);
-      if (!userHasKnees && !userHasAnkles) {
+    // Full-body poses requiring lower limbs
+    if (refRequiresLeftAnkle || refRequiresRightAnkle || refRequiresLeftKnee || refRequiresRightKnee) {
+      const userHasAnyKnee = isVisible(landmarks[LM.LEFT_KNEE], 0.35) || isVisible(landmarks[LM.RIGHT_KNEE], 0.35);
+      const userHasAnyAnkle = isVisible(landmarks[LM.LEFT_ANKLE], 0.35) || isVisible(landmarks[LM.RIGHT_ANKLE], 0.35);
+
+      if (!userHasAnyKnee && !userHasAnyAnkle) {
         return { isComplete: false, reason: "Full-body pose: step back so your knees and legs are visible in frame" };
+      }
+
+      // Check both ankles independently when reference requires both
+      if (refRequiresLeftAnkle && refRequiresRightAnkle) {
+        const hasLeftAnkle = isVisible(landmarks[LM.LEFT_ANKLE], 0.35);
+        const hasRightAnkle = isVisible(landmarks[LM.RIGHT_ANKLE], 0.35);
+        if (!hasLeftAnkle && !hasRightAnkle) {
+          return { isComplete: false, reason: "Full-body pose: step back so your knees and legs are visible in frame" };
+        }
+        if (hasLeftAnkle && !hasRightAnkle) {
+          return { isComplete: false, reason: "Right ankle occluded — step back to keep both feet in frame" };
+        }
+        if (!hasLeftAnkle && hasRightAnkle) {
+          return { isComplete: false, reason: "Left ankle occluded — step back to keep both feet in frame" };
+        }
+      }
+
+      // Check both knees independently when reference requires both
+      if (refRequiresLeftKnee && refRequiresRightKnee) {
+        const hasLeftKnee = isVisible(landmarks[LM.LEFT_KNEE], 0.35);
+        const hasRightKnee = isVisible(landmarks[LM.RIGHT_KNEE], 0.35);
+        if (hasLeftKnee && !hasRightKnee) {
+          return { isComplete: false, reason: "Right knee occluded — ensure both legs are visible in frame" };
+        }
+        if (!hasLeftKnee && hasRightKnee) {
+          return { isComplete: false, reason: "Left knee occluded — ensure both legs are visible in frame" };
+        }
       }
     }
 
-    const refRequiresArms = (reference[LM.LEFT_WRIST]?.visibility ?? 0) > 0.3 || (reference[LM.RIGHT_WRIST]?.visibility ?? 0) > 0.3;
-    if (refRequiresArms) {
-      const userHasArms = isVisible(landmarks[LM.LEFT_WRIST], 0.35) || isVisible(landmarks[LM.RIGHT_WRIST], 0.35) ||
-                          isVisible(landmarks[LM.LEFT_ELBOW], 0.35) || isVisible(landmarks[LM.RIGHT_ELBOW], 0.35);
-      if (!userHasArms) {
+    const refRequiresLeftWrist = (reference[LM.LEFT_WRIST]?.visibility ?? 0) >= 0.5;
+    const refRequiresRightWrist = (reference[LM.RIGHT_WRIST]?.visibility ?? 0) >= 0.5;
+    const refRequiresLeftElbow = (reference[LM.LEFT_ELBOW]?.visibility ?? 0) >= 0.5;
+    const refRequiresRightElbow = (reference[LM.RIGHT_ELBOW]?.visibility ?? 0) >= 0.5;
+
+    if (refRequiresLeftWrist || refRequiresRightWrist || refRequiresLeftElbow || refRequiresRightElbow) {
+      const userHasAnyArm = isVisible(landmarks[LM.LEFT_WRIST], 0.35) || isVisible(landmarks[LM.RIGHT_WRIST], 0.35) ||
+                            isVisible(landmarks[LM.LEFT_ELBOW], 0.35) || isVisible(landmarks[LM.RIGHT_ELBOW], 0.35);
+      if (!userHasAnyArm) {
         return { isComplete: false, reason: "Arms occluded: bring your arms and hands into camera view" };
+      }
+
+      // Check wrists independently when reference requires both
+      if (refRequiresLeftWrist && refRequiresRightWrist) {
+        const hasLeftWrist = isVisible(landmarks[LM.LEFT_WRIST], 0.35);
+        const hasRightWrist = isVisible(landmarks[LM.RIGHT_WRIST], 0.35);
+        const hasLeftElbow = isVisible(landmarks[LM.LEFT_ELBOW], 0.35);
+        const hasRightElbow = isVisible(landmarks[LM.RIGHT_ELBOW], 0.35);
+
+        if (!hasLeftWrist && !hasRightWrist && !hasLeftElbow && !hasRightElbow) {
+          return { isComplete: false, reason: "Arms occluded: bring your arms and hands into camera view" };
+        }
+        if (hasLeftWrist && !hasRightWrist && !hasRightElbow) {
+          return { isComplete: false, reason: "Right arm/wrist occluded: bring your right hand into camera view" };
+        }
+        if (!hasLeftWrist && hasRightWrist && !hasLeftElbow) {
+          return { isComplete: false, reason: "Left arm/wrist occluded: bring your left hand into camera view" };
+        }
       }
     }
   }
@@ -621,7 +702,8 @@ export function checkBodyCompleteness(
 
 /**
  * Compares detected live landmarks to a reference pose landmark set.
- * Returns a 0..100 similarity score, classification, framing analysis, and targeted posture corrections.
+ * Returns a 0..100 similarity score, scoreConfidence, isScoreAvailable,
+ * classification, framing analysis, and targeted posture corrections.
  * Strictly honest: Never awards default scores (e.g. 75 or 100) when measurements are missing.
  */
 export function comparePoseToReference(
@@ -637,6 +719,8 @@ export function comparePoseToReference(
   if (!completeness.isComplete) {
     return {
       score: 0,
+      scoreConfidence: 0,
+      isScoreAvailable: false,
       feedback: [completeness.reason || framing.message || "Step back so your full body is visible"],
       isCompleteBody: false,
       classification,
@@ -661,10 +745,12 @@ export function comparePoseToReference(
   }
 
   // Check if reference has valid visible data (not all zeros or unavailable)
-  const refHasVisiblePoints = reference.some((r) => (r.visibility ?? 1) > 0.3);
+  const refHasVisiblePoints = reference.some((r) => (r.visibility ?? 1) > 0.3 && (r.x !== 0 || r.y !== 0));
   if (!refHasVisiblePoints) {
     return {
       score: 0,
+      scoreConfidence: 0,
+      isScoreAvailable: false,
       feedback: ["Reference pose data is unavailable for comparison"],
       isCompleteBody: false,
       classification,
@@ -704,7 +790,9 @@ export function comparePoseToReference(
     const refVal = refAngles[key];
     const detVal = detectedAngles[key];
 
-    if (refVal !== null) {
+    // Only count reference joints that are actually available (visibility >= 0.4)
+    const refConf = getJointConfidence(reference, key);
+    if (refVal !== null && refConf >= 0.4) {
       totalRefJoints++;
       if (detVal !== null) {
         const conf = getJointConfidence(detected, key);
@@ -747,6 +835,8 @@ export function comparePoseToReference(
   if (totalRefJoints > 0 && validMatchedJoints < minRequiredJoints) {
     return {
       score: 0,
+      scoreConfidence: 0,
+      isScoreAvailable: false,
       feedback: [
         `Cannot score pose honestly: required joints occluded (${missingRequiredJoints.slice(0, 2).join(", ")})`,
         "Make your full body visible to begin scoring",
@@ -781,7 +871,7 @@ export function comparePoseToReference(
   for (const idx of keyPoints) {
     const d = normDetected[idx];
     const r = normReference[idx];
-    if (d && r && (d.visibility ?? 1) >= 0.45 && (r.visibility ?? 1) > 0.3) {
+    if (d && r && (d.visibility ?? 1) >= 0.45 && (r.visibility ?? 1) >= 0.4 && (r.x !== 0 || r.y !== 0)) {
       const dist = Math.hypot(d.x - r.x, d.y - r.y);
       const w = Math.min(d.visibility ?? 1, r.visibility ?? 1);
       weightedDist += dist * w;
@@ -813,6 +903,17 @@ export function comparePoseToReference(
     finalScore = Math.min(finalScore, Math.max(0, 100 - occludedLimbs.length * 20));
   }
 
+  // Score confidence & score availability
+  const avgDetConf = validMatchedJoints > 0 ? totalConfidenceWeight / validMatchedJoints : 0;
+  const jointRatio = totalRefJoints > 0 ? validMatchedJoints / totalRefJoints : 0;
+  const rawConfidence = jointRatio * 0.6 + avgDetConf * 0.4 - occludedLimbs.length * 0.08;
+  const scoreConfidence = Math.max(0, Math.min(1, Math.round(rawConfidence * 100) / 100));
+  const isScoreAvailable = scoreConfidence >= 0.35 && validMatchedJoints >= minRequiredJoints;
+
+  if (!isScoreAvailable) {
+    finalScore = 0;
+  }
+
   let matchQuality: PoseMatchResult["matchQuality"] = "poor";
   if (finalScore >= 85) matchQuality = "perfect";
   else if (finalScore >= 70) matchQuality = "close";
@@ -825,6 +926,8 @@ export function comparePoseToReference(
 
   return {
     score: Math.min(100, Math.max(0, finalScore)),
+    scoreConfidence,
+    isScoreAvailable,
     feedback: feedback.slice(0, 3),
     isCompleteBody: true,
     classification,
@@ -859,6 +962,8 @@ function evaluateAnatomicalPosture(
   if (!isVisible(ls) || !isVisible(rs) || !isVisible(nose)) {
     return {
       score: 0,
+      scoreConfidence: 0,
+      isScoreAvailable: false,
       feedback: ["Step into camera view to evaluate posture"],
       isCompleteBody: false,
       classification,
@@ -910,9 +1015,12 @@ function evaluateAnatomicalPosture(
   }
 
   const finalScore = Math.min(100, Math.max(0, Math.round(earnedScore)));
+  const evalConfidence = Math.min(1, Math.max(0.5, ((ls.visibility ?? 1) + (rs.visibility ?? 1) + (nose.visibility ?? 1)) / 3));
 
   return {
     score: finalScore,
+    scoreConfidence: Math.round(evalConfidence * 100) / 100,
+    isScoreAvailable: true,
     feedback: feedback.slice(0, 3),
     isCompleteBody: true,
     classification,
