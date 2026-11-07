@@ -20,8 +20,8 @@ function createLandmarks(points: Record<number, { x: number; y: number; z?: numb
         visibility: points[i].visibility ?? 0.95,
       });
     } else {
-      // Default non-key landmarks
-      lms.push({ x: 0.5, y: 0.5, z: 0, visibility: 0.8 });
+      // Unavailable reference landmark: explicitly mark zero visibility
+      lms.push({ x: 0, y: 0, z: 0, visibility: 0 });
     }
   }
   return lms;

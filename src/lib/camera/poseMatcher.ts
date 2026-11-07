@@ -1,9 +1,11 @@
 /**
  * poseMatcher.ts — Real MediaPipe Landmark Matching, Angle Computation,
- * Framing Guidance, Orientation Detection & Pose Classification.
+ * Framing Guidance, Orientation Detection & Honest Pose Classification.
  *
  * Deterministic mathematical pose intelligence for Camera Studio.
  * Zero LLM overhead per frame: runs 60fps in browser client.
+ * Strictly honest scoring: never awards default/fake scores when landmarks
+ * or required joints are missing or occluded.
  */
 
 export interface Landmark {
@@ -84,7 +86,7 @@ export interface JointAngleSet {
 }
 
 export interface PoseMatchResult {
-  score: number;                     // 0..100
+  score: number;                     // 0..100 (0 when measurements cannot be evaluated honestly)
   feedback: string[];                // Actionable advice
   isCompleteBody: boolean;           // True if enough key landmarks are visible
   classification: PoseClassification;
@@ -196,7 +198,7 @@ export function extractJointAngles(lms: Landmark[], minConfidence = 0.45): Joint
     const midHipY = (lh.y + rh.y) / 2;
 
     const dx = midShoulderX - midHipX;
-    const dy = midShoulderY - midHipY; // dy is negative since y goes down
+    const dy = midShoulderY - midHipY;
     const angleFromVertical = Math.abs((Math.atan2(dx, -dy) * 180) / Math.PI);
     spineAngle = Math.round(angleFromVertical);
   }
@@ -221,6 +223,49 @@ export function extractJointAngles(lms: Landmark[], minConfidence = 0.45): Joint
     spineAngle,
     shoulderTilt,
   };
+}
+
+/**
+ * Returns minimum detection confidence of the 3 landmarks forming a joint.
+ */
+function getJointConfidence(lms: Landmark[], key: keyof JointAngleSet): number {
+  const jointIndices: Record<keyof JointAngleSet, [number, number, number] | null> = {
+    leftElbow: [LM.LEFT_SHOULDER, LM.LEFT_ELBOW, LM.LEFT_WRIST],
+    rightElbow: [LM.RIGHT_SHOULDER, LM.RIGHT_ELBOW, LM.RIGHT_WRIST],
+    leftShoulder: [LM.LEFT_HIP, LM.LEFT_SHOULDER, LM.LEFT_ELBOW],
+    rightShoulder: [LM.RIGHT_HIP, LM.RIGHT_SHOULDER, LM.RIGHT_ELBOW],
+    leftHip: [LM.LEFT_SHOULDER, LM.LEFT_HIP, LM.LEFT_KNEE],
+    rightHip: [LM.RIGHT_SHOULDER, LM.RIGHT_HIP, LM.RIGHT_KNEE],
+    leftKnee: [LM.LEFT_HIP, LM.LEFT_KNEE, LM.LEFT_ANKLE],
+    rightKnee: [LM.RIGHT_HIP, LM.RIGHT_KNEE, LM.RIGHT_ANKLE],
+    spineAngle: null,
+    shoulderTilt: null,
+  };
+
+  const indices = jointIndices[key];
+  if (!indices) return 0.5;
+
+  const [aIdx, bIdx, cIdx] = indices;
+  const a = lms[aIdx];
+  const b = lms[bIdx];
+  const c = lms[cIdx];
+  if (!a || !b || !c) return 0;
+
+  return Math.min(a.visibility ?? 1, b.visibility ?? 1, c.visibility ?? 1);
+}
+
+function formatJointName(key: string): string {
+  switch (key) {
+    case "leftElbow": return "left elbow";
+    case "rightElbow": return "right elbow";
+    case "leftShoulder": return "left shoulder";
+    case "rightShoulder": return "right shoulder";
+    case "leftHip": return "left hip";
+    case "rightHip": return "right hip";
+    case "leftKnee": return "left knee";
+    case "rightKnee": return "right knee";
+    default: return key;
+  }
 }
 
 // ── Body Orientation Detection ────────────────────────────────────────────────
@@ -260,7 +305,6 @@ export function detectBodyOrientation(lms: Landmark[]): { orientation: BodyOrien
 
   // Side profile: shoulders compressed
   if (ratio < 0.35) {
-    // Determine which side is facing the camera
     let isLeftSide = false;
     if (nose && isVisible(nose)) {
       isLeftSide = nose.x < ((ls.x + rs.x) / 2);
@@ -511,8 +555,12 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
 
 /**
  * Checks if sufficient key landmarks are visible to give an honest, non-misleading score.
+ * Evaluates pose-specific requirements based on the reference pose when provided.
  */
-export function checkBodyCompleteness(landmarks: Landmark[]): { isComplete: boolean; reason?: string } {
+export function checkBodyCompleteness(
+  landmarks: Landmark[],
+  reference?: Landmark[]
+): { isComplete: boolean; reason?: string } {
   if (!landmarks || landmarks.length < 25) {
     return { isComplete: false, reason: "Stand further back so your body is in the frame" };
   }
@@ -527,12 +575,45 @@ export function checkBodyCompleteness(landmarks: Landmark[]): { isComplete: bool
     return { isComplete: false, reason: "Face/head not clearly detected" };
   }
 
-  if (!isVisible(ls, 0.4) || !isVisible(rs, 0.4)) {
+  if (!isVisible(ls, 0.45) || !isVisible(rs, 0.45)) {
     return { isComplete: false, reason: "Both shoulders must be visible in frame" };
   }
 
   if (!isVisible(lh, 0.35) && !isVisible(rh, 0.35)) {
     return { isComplete: false, reason: "Lower torso not detected — step back slightly" };
+  }
+
+  // Check torso height
+  if (ls && rs && lh && rh) {
+    const midShoulderY = (ls.y + rs.y) / 2;
+    const midHipY = (lh.y + rh.y) / 2;
+    const torsoHeight = Math.abs(midHipY - midShoulderY);
+    if (torsoHeight < 0.08) {
+      return { isComplete: false, reason: "Move closer: body detection too small to accurately score" };
+    }
+  }
+
+  // Pose-specific completeness check against reference requirements
+  if (reference && reference.length >= 25) {
+    const refRequiresKnees = (reference[LM.LEFT_KNEE]?.visibility ?? 0) > 0.3 || (reference[LM.RIGHT_KNEE]?.visibility ?? 0) > 0.3;
+    const refRequiresAnkles = (reference[LM.LEFT_ANKLE]?.visibility ?? 0) > 0.3 || (reference[LM.RIGHT_ANKLE]?.visibility ?? 0) > 0.3;
+
+    if (refRequiresKnees || refRequiresAnkles) {
+      const userHasKnees = isVisible(landmarks[LM.LEFT_KNEE], 0.35) || isVisible(landmarks[LM.RIGHT_KNEE], 0.35);
+      const userHasAnkles = isVisible(landmarks[LM.LEFT_ANKLE], 0.35) || isVisible(landmarks[LM.RIGHT_ANKLE], 0.35);
+      if (!userHasKnees && !userHasAnkles) {
+        return { isComplete: false, reason: "Full-body pose: step back so your knees and legs are visible in frame" };
+      }
+    }
+
+    const refRequiresArms = (reference[LM.LEFT_WRIST]?.visibility ?? 0) > 0.3 || (reference[LM.RIGHT_WRIST]?.visibility ?? 0) > 0.3;
+    if (refRequiresArms) {
+      const userHasArms = isVisible(landmarks[LM.LEFT_WRIST], 0.35) || isVisible(landmarks[LM.RIGHT_WRIST], 0.35) ||
+                          isVisible(landmarks[LM.LEFT_ELBOW], 0.35) || isVisible(landmarks[LM.RIGHT_ELBOW], 0.35);
+      if (!userHasArms) {
+        return { isComplete: false, reason: "Arms occluded: bring your arms and hands into camera view" };
+      }
+    }
   }
 
   return { isComplete: true };
@@ -541,16 +622,18 @@ export function checkBodyCompleteness(landmarks: Landmark[]): { isComplete: bool
 /**
  * Compares detected live landmarks to a reference pose landmark set.
  * Returns a 0..100 similarity score, classification, framing analysis, and targeted posture corrections.
+ * Strictly honest: Never awards default scores (e.g. 75 or 100) when measurements are missing.
  */
 export function comparePoseToReference(
   detected: Landmark[],
   reference?: Landmark[]
 ): PoseMatchResult {
-  const completeness = checkBodyCompleteness(detected);
+  const completeness = checkBodyCompleteness(detected, reference);
   const classification = classifyPose(detected);
   const framing = checkFramingGuidance(detected);
   const occludedLimbs = detectOccludedLimbs(detected);
 
+  // If completeness check fails, return 0 score honestly
   if (!completeness.isComplete) {
     return {
       score: 0,
@@ -564,11 +647,10 @@ export function comparePoseToReference(
     };
   }
 
-  const detectedAngles = extractJointAngles(detected, 0.4);
+  const detectedAngles = extractJointAngles(detected, 0.45);
   const feedback: string[] = [];
   const jointDiffs: Partial<Record<keyof JointAngleSet, number>> = {};
 
-  // If framing needs adjustment, prioritize framing guidance as the first feedback
   if (!framing.isOptimal && framing.status !== "optimal") {
     feedback.push(framing.message);
   }
@@ -576,6 +658,21 @@ export function comparePoseToReference(
   // If no reference is provided, perform anatomical posture analysis
   if (!reference || reference.length === 0) {
     return evaluateAnatomicalPosture(detected, detectedAngles, classification, framing, occludedLimbs, feedback);
+  }
+
+  // Check if reference has valid visible data (not all zeros or unavailable)
+  const refHasVisiblePoints = reference.some((r) => (r.visibility ?? 1) > 0.3);
+  if (!refHasVisiblePoints) {
+    return {
+      score: 0,
+      feedback: ["Reference pose data is unavailable for comparison"],
+      isCompleteBody: false,
+      classification,
+      matchQuality: "poor",
+      jointDifferences: {},
+      framing,
+      occludedLimbs,
+    };
   }
 
   const refAngles = extractJointAngles(reference, 0.2);
@@ -590,7 +687,6 @@ export function comparePoseToReference(
     }
   }
 
-  // Compare each joint angle
   const angleKeys: (keyof JointAngleSet)[] = [
     "leftElbow", "rightElbow",
     "leftShoulder", "rightShoulder",
@@ -598,37 +694,70 @@ export function comparePoseToReference(
     "leftKnee", "rightKnee",
   ];
 
-  let totalAngleScore = 0;
-  let angleCount = 0;
+  let totalRefJoints = 0;
+  let validMatchedJoints = 0;
+  let weightedAngleScore = 0;
+  let totalConfidenceWeight = 0;
+  const missingRequiredJoints: string[] = [];
 
   for (const key of angleKeys) {
-    const detVal = detectedAngles[key];
     const refVal = refAngles[key];
+    const detVal = detectedAngles[key];
 
-    if (detVal !== null && refVal !== null) {
-      const diff = Math.abs(detVal - refVal);
-      jointDiffs[key] = diff;
+    if (refVal !== null) {
+      totalRefJoints++;
+      if (detVal !== null) {
+        const conf = getJointConfidence(detected, key);
+        if (conf >= 0.45) {
+          const diff = Math.abs(detVal - refVal);
+          jointDiffs[key] = diff;
 
-      // Angular score: 0° diff = 100, 40° diff = 0
-      const score = Math.max(0, 100 - diff * 2.5);
-      totalAngleScore += score;
-      angleCount++;
+          // Angular score: 0° diff = 100, 40° diff = 0
+          const score = Math.max(0, 100 - diff * 2.5);
+          weightedAngleScore += score * conf;
+          totalConfidenceWeight += conf;
+          validMatchedJoints++;
 
-      // Formulate feedback for top mismatches
-      if (diff > 25 && feedback.length < 3) {
-        if (key === "leftElbow") {
-          feedback.push(detVal < refVal ? "Extend your left arm a bit more" : "Bend your left elbow more");
-        } else if (key === "rightElbow") {
-          feedback.push(detVal < refVal ? "Extend your right arm a bit more" : "Bend your right elbow more");
-        } else if (key === "leftShoulder") {
-          feedback.push(detVal < refVal ? "Raise your left arm outward" : "Lower your left arm closer to body");
-        } else if (key === "rightShoulder") {
-          feedback.push(detVal < refVal ? "Raise your right arm outward" : "Lower your right arm closer to body");
-        } else if (key === "leftKnee" || key === "rightKnee") {
-          feedback.push("Adjust your knee bend to match the pose silhouette");
+          // Formulate feedback for top mismatches
+          if (diff > 25 && feedback.length < 3) {
+            if (key === "leftElbow") {
+              feedback.push(detVal < refVal ? "Extend your left arm a bit more" : "Bend your left elbow more");
+            } else if (key === "rightElbow") {
+              feedback.push(detVal < refVal ? "Extend your right arm a bit more" : "Bend your right elbow more");
+            } else if (key === "leftShoulder") {
+              feedback.push(detVal < refVal ? "Raise your left arm outward" : "Lower your left arm closer to body");
+            } else if (key === "rightShoulder") {
+              feedback.push(detVal < refVal ? "Raise your right arm outward" : "Lower your right arm closer to body");
+            } else if (key === "leftKnee" || key === "rightKnee") {
+              feedback.push("Adjust your knee bend to match the pose silhouette");
+            }
+          }
+        } else {
+          missingRequiredJoints.push(formatJointName(key));
         }
+      } else {
+        missingRequiredJoints.push(formatJointName(key));
       }
     }
+  }
+
+  // Minimum valid joint requirement:
+  // Must match at least 2 joints, and at least 50% of the reference's required joints
+  const minRequiredJoints = Math.max(2, Math.min(4, Math.ceil(totalRefJoints * 0.5)));
+  if (totalRefJoints > 0 && validMatchedJoints < minRequiredJoints) {
+    return {
+      score: 0,
+      feedback: [
+        `Cannot score pose honestly: required joints occluded (${missingRequiredJoints.slice(0, 2).join(", ")})`,
+        "Make your full body visible to begin scoring",
+      ],
+      isCompleteBody: false,
+      classification,
+      matchQuality: "poor",
+      jointDifferences: jointDiffs,
+      framing,
+      occludedLimbs,
+    };
   }
 
   // Check spine vertical alignment difference
@@ -643,28 +772,46 @@ export function comparePoseToReference(
   const normDetected = normalizeLandmarks(detected);
   const normReference = normalizeLandmarks(reference);
 
-  let positionScore = 100;
-  const keyPoints = [LM.LEFT_WRIST, LM.RIGHT_WRIST, LM.NOSE, LM.LEFT_ELBOW, LM.RIGHT_ELBOW];
-  let distCount = 0;
-  let totalDist = 0;
+  let positionScore: number | null = null;
+  const keyPoints = [LM.LEFT_WRIST, LM.RIGHT_WRIST, LM.NOSE, LM.LEFT_ELBOW, LM.RIGHT_ELBOW, LM.LEFT_ANKLE, LM.RIGHT_ANKLE];
+  let distWeightSum = 0;
+  let weightedDist = 0;
+  let validDistPoints = 0;
 
   for (const idx of keyPoints) {
     const d = normDetected[idx];
     const r = normReference[idx];
-    if (d && r && (d.visibility ?? 1) > 0.4) {
+    if (d && r && (d.visibility ?? 1) >= 0.45 && (r.visibility ?? 1) > 0.3) {
       const dist = Math.hypot(d.x - r.x, d.y - r.y);
-      totalDist += dist;
-      distCount++;
+      const w = Math.min(d.visibility ?? 1, r.visibility ?? 1);
+      weightedDist += dist * w;
+      distWeightSum += w;
+      validDistPoints++;
     }
   }
 
-  if (distCount > 0) {
-    const avgDist = totalDist / distCount;
+  if (distWeightSum > 0 && validDistPoints >= 2) {
+    const avgDist = weightedDist / distWeightSum;
     positionScore = Math.max(0, Math.min(100, 100 - avgDist * 140));
   }
 
-  const avgAngleScore = angleCount > 0 ? totalAngleScore / angleCount : 75;
-  const finalScore = Math.round(avgAngleScore * 0.65 + positionScore * 0.35);
+  // Calculate honest average angle score (NO default 75)
+  const avgAngleScore = totalConfidenceWeight > 0 ? weightedAngleScore / totalConfidenceWeight : 0;
+
+  // Composite score: 65% angle + 35% position if position points exist
+  let finalScore = 0;
+  if (validMatchedJoints >= minRequiredJoints) {
+    if (positionScore !== null) {
+      finalScore = Math.round(avgAngleScore * 0.65 + positionScore * 0.35);
+    } else {
+      finalScore = Math.round(avgAngleScore * 0.85);
+    }
+  }
+
+  // Occlusion penalty: clamp score if limbs are missing
+  if (occludedLimbs.length > 0) {
+    finalScore = Math.min(finalScore, Math.max(0, 100 - occludedLimbs.length * 20));
+  }
 
   let matchQuality: PoseMatchResult["matchQuality"] = "poor";
   if (finalScore >= 85) matchQuality = "perfect";
@@ -690,6 +837,7 @@ export function comparePoseToReference(
 
 /**
  * General anatomical posture analysis when no specific reference pose is supplied.
+ * Strictly honest: Evaluates only what is visible, starts at 0 if key joints are missing.
  */
 function evaluateAnatomicalPosture(
   detected: Landmark[],
@@ -700,50 +848,75 @@ function evaluateAnatomicalPosture(
   priorFeedback: string[]
 ): PoseMatchResult {
   const feedback: string[] = [...priorFeedback];
-  let score = 85;
 
-  // 1. Shoulder level check
   const ls = detected[LM.LEFT_SHOULDER];
   const rs = detected[LM.RIGHT_SHOULDER];
-  if (ls && rs && isVisible(ls) && isVisible(rs)) {
-    const shoulderDiff = Math.abs(ls.y - rs.y);
-    if (shoulderDiff > 0.05) {
-      score -= Math.round(shoulderDiff * 300);
-      if (ls.y > rs.y) feedback.push("Lower your left shoulder slightly");
-      else feedback.push("Lower your right shoulder slightly");
-    }
-  }
-
-  // 2. Head alignment
   const nose = detected[LM.NOSE];
   const le = detected[LM.LEFT_EAR];
   const re = detected[LM.RIGHT_EAR];
-  if (nose && le && re && isVisible(nose) && isVisible(le) && isVisible(re)) {
+
+  // Must have shoulders and face visible to evaluate posture
+  if (!isVisible(ls) || !isVisible(rs) || !isVisible(nose)) {
+    return {
+      score: 0,
+      feedback: ["Step into camera view to evaluate posture"],
+      isCompleteBody: false,
+      classification,
+      matchQuality: "poor",
+      jointDifferences: {},
+      framing,
+      occludedLimbs,
+    };
+  }
+
+  let earnedScore = 0;
+
+  // 1. Shoulder level check (up to 35 pts)
+  const shoulderDiff = Math.abs(ls.y - rs.y);
+  if (shoulderDiff <= 0.05) {
+    earnedScore += 35;
+  } else {
+    earnedScore += Math.max(0, 35 - Math.round((shoulderDiff - 0.05) * 400));
+    if (ls.y > rs.y) feedback.push("Lower your left shoulder slightly");
+    else feedback.push("Lower your right shoulder slightly");
+  }
+
+  // 2. Head alignment (up to 30 pts)
+  if (isVisible(le) && isVisible(re)) {
     const earMidX = (le.x + re.x) / 2;
     const headTilt = Math.abs(nose.x - earMidX);
-    if (headTilt > 0.04) {
-      score -= 10;
+    if (headTilt <= 0.03) {
+      earnedScore += 30;
+    } else {
+      earnedScore += Math.max(0, 30 - Math.round((headTilt - 0.03) * 500));
       feedback.push(nose.x < earMidX ? "Turn your face slightly right" : "Turn your face slightly left");
     }
   }
 
-  // 3. Spine posture
-  if (angles.spineAngle !== null && angles.spineAngle > 12 && classification.type === "standing") {
-    score -= 15;
-    feedback.push("Straighten your posture and pull shoulders back");
+  // 3. Spine posture (up to 35 pts)
+  if (angles.spineAngle !== null) {
+    if (angles.spineAngle <= 10) {
+      earnedScore += 35;
+    } else {
+      earnedScore += Math.max(0, 35 - (angles.spineAngle - 10) * 2.5);
+      if (classification.type === "standing") {
+        feedback.push("Straighten your posture and pull shoulders back");
+      }
+    }
   }
 
   if (feedback.length === 0) {
     feedback.push("Great posture! Relax your shoulders and hold steady");
   }
 
-  const finalScore = Math.min(100, Math.max(30, score));
+  const finalScore = Math.min(100, Math.max(0, Math.round(earnedScore)));
+
   return {
     score: finalScore,
     feedback: feedback.slice(0, 3),
     isCompleteBody: true,
     classification,
-    matchQuality: finalScore >= 80 ? "close" : "moderate",
+    matchQuality: finalScore >= 80 ? "close" : finalScore >= 50 ? "moderate" : "poor",
     jointDifferences: {},
     framing,
     occludedLimbs,

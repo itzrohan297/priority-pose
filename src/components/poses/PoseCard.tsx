@@ -1,8 +1,10 @@
 "use client";
 
+import { useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { motion } from "framer-motion";
-import { Camera, Heart, Bookmark, Star } from "lucide-react";
+import { Camera, Heart, Star } from "lucide-react";
 import type { Pose } from "@/types";
 
 interface PoseCardProps {
@@ -18,6 +20,8 @@ const difficultyColors: Record<string, string> = {
 };
 
 export default function PoseCard({ pose, index = 0, compact = false }: PoseCardProps) {
+  const [imageError, setImageError] = useState(false);
+
   return (
     <motion.div
       initial={{ opacity: 0, y: 20 }}
@@ -36,7 +40,7 @@ export default function PoseCard({ pose, index = 0, compact = false }: PoseCardP
       }}
       whileHover={{ y: -2 }}
     >
-      {/* Illustration Area */}
+      {/* Illustration / Photography Area */}
       <Link href={`/poses/${pose.slug}`}>
         <div
           style={{
@@ -50,7 +54,27 @@ export default function PoseCard({ pose, index = 0, compact = false }: PoseCardP
             borderBottom: "1px solid var(--color-border)",
           }}
         >
-          {pose.svgIllustration ? (
+          {pose.imageUrl && !imageError ? (
+            <>
+              <Image
+                src={pose.imageUrl}
+                alt={pose.name}
+                fill
+                sizes="(max-width: 768px) 100vw, (max-width: 1200px) 50vw, 33vw"
+                style={{ objectFit: "cover", transition: "transform 0.3s ease" }}
+                onError={() => setImageError(true)}
+                priority={index < 4}
+              />
+              <div
+                style={{
+                  position: "absolute",
+                  inset: 0,
+                  background: "linear-gradient(to top, rgba(0,0,0,0.4) 0%, transparent 40%)",
+                  pointerEvents: "none",
+                }}
+              />
+            </>
+          ) : pose.svgIllustration ? (
             <div
               style={{ width: "60%", height: "80%", opacity: 0.9 }}
               dangerouslySetInnerHTML={{ __html: pose.svgIllustration }}

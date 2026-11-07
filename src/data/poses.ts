@@ -106,7 +106,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-001",
     slug: "confident-standing-hands-in-pockets",
-    imageUrl: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=800&q=80",
+    imageUrl: "https://images.unsplash.com/photo-1552374196-1ab2a1c593e8?auto=format&fit=crop&w=800&q=80",
     name: "Confident Standing – Hands in Pockets",
     description: "A timeless, relaxed standing pose with hands casually tucked into pockets. Works universally for casual, street, and professional photography.",
     gender: "male",
@@ -156,7 +156,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-002",
     slug: "arms-crossed-standing",
-    imageUrl: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=800&q=80",
+    imageUrl: "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=800&q=80",
     name: "Arms Crossed — Power Stance",
     description: "Strong, authoritative standing pose with arms crossed. Ideal for professional headshots and editorial fashion.",
     gender: "unisex",
@@ -205,7 +205,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-003",
     slug: "over-shoulder-glance",
-    imageUrl: "https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=800&q=80",
+    imageUrl: "https://images.unsplash.com/photo-1496747611176-843222e1e57c?auto=format&fit=crop&w=800&q=80",
     name: "Over-the-Shoulder Glance",
     description: "Turn away from the camera and look back over one shoulder. Creates mystery and elegance. Works beautifully for fashion and travel photography.",
     gender: "female",
@@ -661,7 +661,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-012",
     slug: "beach-walking-waves",
-    imageUrl: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=800&q=80",
+    imageUrl: "https://images.unsplash.com/photo-1500917293891-ef795e70e1f6?auto=format&fit=crop&w=800&q=80",
     name: "Walking Along the Shoreline",
     description: "Walk along the water's edge with waves washing around your feet. Effortlessly beautiful and candid.",
     gender: "female",
@@ -1347,7 +1347,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-026",
     slug: "golden-hour-silhouette",
-    imageUrl: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=800&q=80",
+    imageUrl: "https://images.unsplash.com/photo-1508873535684-277a3cbcc4e8?auto=format&fit=crop&w=800&q=80",
     name: "Golden Hour Silhouette",
     description: "Stand in the golden hour light to create a dramatic silhouette against the sky. Timeless and cinematic.",
     gender: "unisex",

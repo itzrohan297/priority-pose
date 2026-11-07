@@ -217,7 +217,7 @@ describe("Camera Studio & Pose Matcher", () => {
     });
   });
 
-  describe("checkBodyCompleteness", () => {
+  describe("Honest checkBodyCompleteness", () => {
     it("passes for full reference landmarks", () => {
       const result = checkBodyCompleteness(REF_STANDING_CONFIDENT);
       expect(result.isComplete).toBe(true);
@@ -232,15 +232,42 @@ describe("Camera Studio & Pose Matcher", () => {
       expect(result.reason).toContain("Face/head");
     });
 
-    it("avoids misleading scores when body detection is incomplete", () => {
-      const incomplete = REF_STANDING_CONFIDENT.slice(0, 10);
-      const match = comparePoseToReference(incomplete, REF_STANDING_CONFIDENT);
-      expect(match.score).toBe(0);
-      expect(match.isCompleteBody).toBe(false);
+    it("enforces lower body visibility when reference is a full-body pose", () => {
+      // User only shows upper body (knees and ankles missing)
+      const upperBodyOnly = REF_STANDING_CONFIDENT.map((lm, idx) =>
+        idx === LM.LEFT_KNEE || idx === LM.RIGHT_KNEE || idx === LM.LEFT_ANKLE || idx === LM.RIGHT_ANKLE
+          ? { ...lm, visibility: 0.05 }
+          : lm
+      );
+      const result = checkBodyCompleteness(upperBodyOnly, REF_STANDING_CONFIDENT);
+      expect(result.isComplete).toBe(false);
+      expect(result.reason).toContain("Full-body pose");
+    });
+
+    it("enforces arm visibility when reference pose requires arms", () => {
+      // User has arms occluded behind back
+      const armsOccluded = REF_STANDING_CONFIDENT.map((lm, idx) =>
+        idx === LM.LEFT_WRIST || idx === LM.RIGHT_WRIST || idx === LM.LEFT_ELBOW || idx === LM.RIGHT_ELBOW
+          ? { ...lm, visibility: 0.05 }
+          : lm
+      );
+      const result = checkBodyCompleteness(armsOccluded, REF_STANDING_CONFIDENT);
+      expect(result.isComplete).toBe(false);
+      expect(result.reason).toContain("Arms occluded");
+    });
+
+    it("rejects tiny distant noisy detections (torso height too small)", () => {
+      const tinyDetection = REF_STANDING_CONFIDENT.map((lm) => ({
+        ...lm,
+        y: lm.y * 0.05 + 0.4, // squished torso height < 0.08
+      }));
+      const result = checkBodyCompleteness(tinyDetection);
+      expect(result.isComplete).toBe(false);
+      expect(result.reason).toContain("Move closer");
     });
   });
 
-  describe("comparePoseToReference", () => {
+  describe("Honest comparePoseToReference", () => {
     it("gives high similarity score for identical poses", () => {
       const result = comparePoseToReference(REF_STANDING_CONFIDENT, REF_STANDING_CONFIDENT);
       expect(result.score).toBeGreaterThanOrEqual(90);
@@ -249,8 +276,56 @@ describe("Camera Studio & Pose Matcher", () => {
       expect(result.framing.isOptimal).toBe(true);
     });
 
+    it("never awards false high score when lower body is missing for full-body reference", () => {
+      const upperBodyOnly = REF_STANDING_CONFIDENT.map((lm, idx) =>
+        idx === LM.LEFT_KNEE || idx === LM.RIGHT_KNEE || idx === LM.LEFT_ANKLE || idx === LM.RIGHT_ANKLE
+          ? { ...lm, visibility: 0.05 }
+          : lm
+      );
+      const result = comparePoseToReference(upperBodyOnly, REF_STANDING_CONFIDENT);
+      expect(result.score).toBe(0);
+      expect(result.isCompleteBody).toBe(false);
+      expect(result.matchQuality).toBe("poor");
+    });
+
+    it("returns zero score when required joints are occluded", () => {
+      // Left and right arm joints occluded
+      const noArms = REF_STANDING_CONFIDENT.map((lm, idx) =>
+        idx === LM.LEFT_ELBOW || idx === LM.RIGHT_ELBOW || idx === LM.LEFT_WRIST || idx === LM.RIGHT_WRIST
+          ? { ...lm, visibility: 0.05 }
+          : lm
+      );
+      const result = comparePoseToReference(noArms, REF_STANDING_CONFIDENT);
+      expect(result.score).toBe(0);
+      expect(result.isCompleteBody).toBe(false);
+      expect(result.feedback.some((f) => f.includes("required joints") || f.includes("occluded"))).toBe(true);
+    });
+
+    it("handles invalid or empty reference data honestly with zero score", () => {
+      const emptyRef: Landmark[] = [];
+      const matchEmpty = comparePoseToReference(REF_STANDING_CONFIDENT, emptyRef);
+      // Evaluates general anatomical posture if empty
+      expect(matchEmpty.score).toBeGreaterThanOrEqual(75);
+
+      // An array of 33 unavailable landmarks (visibility: 0)
+      const allZerosRef: Landmark[] = Array.from({ length: 33 }, () => ({ x: 0, y: 0, z: 0, visibility: 0 }));
+      const matchZeros = comparePoseToReference(REF_STANDING_CONFIDENT, allZerosRef);
+      expect(matchZeros.score).toBe(0);
+      expect(matchZeros.matchQuality).toBe("poor");
+      expect(matchZeros.feedback[0]).toContain("unavailable");
+    });
+
+    it("does not use default score (75 or 100) when measurements cannot be evaluated", () => {
+      // Incomplete slice of 8 landmarks
+      const incomplete = REF_STANDING_CONFIDENT.slice(0, 8);
+      const result = comparePoseToReference(incomplete, REF_STANDING_CONFIDENT);
+      expect(result.score).toBe(0);
+      expect(result.score).not.toBe(75);
+      expect(result.score).not.toBe(100);
+      expect(result.isCompleteBody).toBe(false);
+    });
+
     it("provides specific corrective feedback on posture mismatch", () => {
-      // Detected pose has crossed arms, but reference is standing confident
       const result = comparePoseToReference(REF_STANDING_CROSSED, REF_STANDING_CONFIDENT);
       expect(result.score).toBeLessThan(85);
       expect(result.feedback.length).toBeGreaterThan(0);
@@ -263,11 +338,18 @@ describe("Camera Studio & Pose Matcher", () => {
       const hasOrientationAdvice = result.feedback.some((f) => f.toLowerCase().includes("sideways") || f.toLowerCase().includes("turn"));
       expect(hasOrientationAdvice).toBe(true);
     });
+  });
 
-    it("evaluates anatomical posture when no reference is provided", () => {
-      const result = comparePoseToReference(REF_STANDING_CONFIDENT);
-      expect(result.score).toBeGreaterThanOrEqual(75);
-      expect(result.isCompleteBody).toBe(true);
+  describe("Reference Landmarks Integrity", () => {
+    it("marks non-key reference landmarks as unavailable (visibility: 0) without artificial coordinates", () => {
+      // Hand landmarks 17..22 are not defined in REF_STANDING_CONFIDENT
+      const leftPinky = REF_STANDING_CONFIDENT[LM.LEFT_PINKY];
+      const rightIndex = REF_STANDING_CONFIDENT[LM.RIGHT_INDEX];
+
+      expect(leftPinky.visibility).toBe(0);
+      expect(rightIndex.visibility).toBe(0);
+      expect(leftPinky.x).toBe(0);
+      expect(leftPinky.y).toBe(0);
     });
   });
 
