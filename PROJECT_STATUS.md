@@ -2,7 +2,7 @@
 
 **Date of Verification**: 2026-11-07  
 **Branch**: `main`  
-**Latest Confirmed Commit**: `6d942fd`  
+**Latest Confirmed Commit**: `e29f7e8` (`feat: complete Camera Studio reference matching, multi-provider AI, and pose intelligence`)  
 **Remote**: `https://github.com/itzrohan297/priority-pose.git`  
 **Total Unit Tests**: **93 / 93 PASSING** (6 test suites)  
 **Budget Consumed**: ₹0 / All free tiers and deterministic local engines active.
@@ -101,5 +101,6 @@ Production:    78/78 static/SSG/dynamic pages successfully generated via `next b
 
 - **GitHub Repository**: `https://github.com/itzrohan297/priority-pose` (`main`)
 - **Vercel Project**: `priority-pose` (`prj_DfhtjbFkPxzH4XiH0oADuieiNuMb`)
-- **Current Live Production URL**: `https://priority-pose-q0sc9fmmz-rohan-p-projects.vercel.app` (Status: `● Ready`)
+- **Current Live Production URL**: `https://priority-pose-fm5d056nc-rohan-p-projects.vercel.app` (Status: `● Ready`, deployed automatically from `main` commit `e29f7e8`)
+- **Previous Live Deployment**: `https://priority-pose-q0sc9fmmz-rohan-p-projects.vercel.app` (Status: `● Ready`)
 - **Next Commit Author**: Set to authorized account (`itzrohan297 <itzrohan297@users.noreply.github.com>`) to resolve previous author authorization blocks.
