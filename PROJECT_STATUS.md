@@ -1,156 +1,178 @@
-# Priority Pose — Project Status
+# Priority Pose — Project Status (Final)
 
-## Phase 1 — Inspect ✅
-- Node.js v24.16.0, npm 11.13.0, Git 2.55
-- No GitHub CLI installed
-- Next.js 16.4.5 project scaffolded with App Router, TypeScript, Tailwind 4
-- All core dependencies installed
+## ✅ Build & Tests
+```
+Tests:      53/53 passing
+TypeScript: 0 errors
+Build:      ✅ 78/78 pages generated (next build --webpack)
+ESLint:     0 errors (pre-existing warnings only)
+```
 
-## Phase 2 — Plan ✅
-- PROJECT_PLAN.md created
-- AGENTS.md created
-- Architecture decisions documented
+## ✅ Vercel Deployment
+- **Production URL:** https://priority-pose.vercel.app
+- **Inspect URL:** https://vercel.com/rohan-p-projects/priority-pose
+- **Account:** itzrohan297
+- **Status:** ✅ Live and verified — homepage HTML confirmed responding
+- **Pages deployed:** 78 (static + SSG + dynamic API route)
 
-## Phase 3 — Build ✅ COMPLETE
-### Completed (Original + New)
-- [x] Design system (globals.css, fonts, tokens)
-- [x] Utility functions (cn, formatters)
-- [x] Types (`src/types/index.ts`) — includes full Festival type system
-- [x] Static pose data (30+ poses seed) (`src/data/poses.ts`)
-- [x] Festival data (30+ festivals) (`src/data/festivals.ts`)
-- [x] Layout components (Navigation, Footer)
-- [x] Navigation — Festivals link added (with NEW badge)
-- [x] Landing page (`/`)
-- [x] Explore page (`/explore`) — search, filters, pagination — lint error fixed
-- [x] AI Finder page (`/ai-finder`) — Gemini AI + local fallback + festival suggestion banner
-- [x] Pose detail page (`/poses/[slug]`) — static params, metadata
-- [x] Camera Studio (`/camera`) — MediaPipe, live overlay, pose matching (note: feedback is simulated)
-- [x] Face Preview Studio (`/face-preview`) — consent gate, canvas composite
-- [x] Tutorials page (`/tutorials`) — categories, written guides
-- [x] Auth pages (login, register, forgot-password)
-- [x] Dashboard (`/dashboard`) — tabs: overview, saved, history, preferences, privacy
-- [x] API routes (`/api/ai/recommend`) — Gemini + rate limiting + local fallback + festival detection
-- [x] Supabase integration (`src/lib/supabase/client.ts`, `server.ts`)
-- [x] Environment config (`.env.example`)
-- [x] Supabase migration 001 (`supabase/migrations/001_initial_schema.sql`)
-- [x] **NEW** Festival Pose Studio (`/festivals`) — main browse page
-- [x] **NEW** Festival Detail Pages (`/festivals/[slug]`) — full pose, outfit, photography guide
-- [x] **NEW** Festival Calendar (`/festivals/calendar`) — browse by month/region
-- [x] **NEW** Festival component (`src/components/festivals/FestivalDetailClient.tsx`)
-- [x] **NEW** Supabase migration 002 (`supabase/migrations/002_festivals.sql`)
-- [x] Unit tests (53/53 passing — `tests/unit/`)
-- [x] TypeScript types — no errors
-- [x] ESLint — 0 errors (warnings only, pre-existing)
+## ⚠️ GitHub
+- Git repository initialized: `C:/Users/pande/.bob/playground/priority-pose`
+- Initial commit: `c69b188` (52 files, 22,725 insertions)
+- **GitHub CLI (gh) is NOT installed** — repository cannot be pushed to GitHub.com without it.
+- **Manual steps to push:**
+  1. Install GitHub CLI: https://cli.github.com/
+  2. Run: `gh auth login`
+  3. From the project directory run:
+     `gh repo create priority-pose --private --source=. --remote=origin --push`
+  OR:
+  1. Create a private repository at https://github.com/new (name: `priority-pose`)
+  2. Run: `git remote add origin https://github.com/itzrohan297/priority-pose.git`
+  3. Run: `git push -u origin master`
 
-## Phase 4 — Verify ✅
-- Unit tests: **53/53 passing** (was 31/31, now 53/53)
-- TypeScript: no errors
-- Explore page: lint error fixed (setState-in-effect → useMemo pattern)
-- Festival data: month fields verified for all fixed-date festivals
+## Credentials Required
 
-## Phase 5 — GitHub ⏳ Pending
-- GitHub CLI not installed — manual git push required
+### Supabase (Free tier — https://supabase.com/dashboard)
+1. Create new project named `priority-pose`
+2. Select **Free plan**
+3. Go to: Project Settings → API
+4. Copy **Project URL** and **anon/public key**
+5. Open `.env.local`: `notepad .env.local`
+6. Add:
+```
+NEXT_PUBLIC_SUPABASE_URL=https://your-project-id.supabase.co
+NEXT_PUBLIC_SUPABASE_ANON_KEY=your-anon-public-key
+SUPABASE_SERVICE_ROLE_KEY=your-service-role-key
+```
+7. In Vercel dashboard → Project → Settings → Environment Variables → add same variables
 
-## Phase 6 — Deployment ⏳ Pending
-- Vercel not configured — manual deployment required
+### Gemini AI (Free tier — https://aistudio.google.com/app/apikey)
+```
+GEMINI_API_KEY=your-gemini-api-key
+```
+Add to `.env.local` locally and to Vercel environment variables.
 
-## New Feature: Festival Pose Studio
-### Coverage
-- **30 festivals** across Indian and international categories
-- **Indian festivals**: Diwali, Navratri, Holi, Eid al-Fitr, Ganesh Chaturthi, Durga Puja,
-  Onam, Makar Sankranti/Uttarayan, Janmashtami, Raksha Bandhan, Dussehra, Baisakhi,
-  Pongal, Chhath Puja, Lohri, Karva Chauth, Saraswati Puja, Eid al-Adha, Teej + more
-- **International festivals**: Christmas, New Year, Halloween, Valentine's Day,
-  Chinese New Year, Thanksgiving, Easter, Day of the Dead, Hanami, Oktoberfest, Songkran
+### Backup AI Providers (All optional, all free tiers)
+```
+GROQ_API_KEY=         # https://console.groq.com/keys
+OPENROUTER_API_KEY=   # https://openrouter.ai/settings/keys
+CEREBRAS_API_KEY=     # https://cloud.cerebras.ai/
+TOGETHER_API_KEY=     # https://api.together.ai/settings/api-keys
+```
 
-### Features Implemented
-- Festival browse page with search, region, category, and month filters
-- Festival detail page with:
-  - Festival introduction and cultural context
-  - Date info with variable/lunar date disclaimer
-  - Gender-filtered pose gallery (male, female, unisex, couple, group)
-  - Outfit guide (traditional + contemporary + colour recommendations per gender)
-  - Photography tips and lighting guide
-  - Camera angle suggestions
-  - Background suggestions
-  - Props and accessories
-  - Festival tags
-  - Links to Camera Studio and AI Finder
-- Festival Calendar page — browse all festivals by month with region filter
-- AI route enhancement — detects festival queries and returns `festivalSuggestion`
-- AI Finder page — shows Festival Pose Studio suggestion banner for festival queries
+### Production App URL
+```
+NEXT_PUBLIC_APP_URL=https://priority-pose.vercel.app
+```
 
-### Data Quality Notes
-- Variable dates (lunar/religious) are clearly marked `isVariable: true`
-- All festivals include the note: "Priority Pose does not guarantee the accuracy of any festival date"
-- Cultural respect: regional outfit variations acknowledged, no stereotyping
-- No fabricated festival dates presented as facts
+### After adding credentials:
+Run Supabase migrations in order:
+1. `supabase/migrations/001_initial_schema.sql`
+2. `supabase/migrations/002_festivals.sql`
+(Paste each into Supabase SQL Editor and execute)
 
-## Credentials Status
-- Supabase: NOT CONFIGURED (using static data fallback — all pages fully functional without it)
-- Gemini API: NOT CONFIGURED (using local keyword-matching recommendation fallback)
-- GitHub CLI: NOT INSTALLED (manual Git push required)
-- Vercel: NOT CONFIGURED (manual deployment required)
+## Features Implemented
 
-## Known Limitations
-- Camera Studio: Pose matching uses simulated feedback (random). Real MediaPipe landmark
-  detection requires loading `@mediapipe/tasks-vision` — CDN loading works in browser.
-  Implementing real skeleton overlay requires additional development.
-- AI features require GEMINI_API_KEY in .env.local for full AI recommendations
-- Database features require NEXT_PUBLIC_SUPABASE_URL and NEXT_PUBLIC_SUPABASE_ANON_KEY
-- All pages functional without credentials using static data and local fallbacks
+### Core Platform
+- [x] Design system (globals.css, typography, color tokens)
+- [x] TypeScript types (Pose + Festival type systems)
+- [x] 30+ pose records with full metadata + SVG illustrations
+- [x] Navigation (sticky, mobile-responsive, Festivals link)
+- [x] Footer ("use client" directive fixed for Next.js 16)
+- [x] Landing page with hero, search, trending, occasions
+- [x] Explore page (search, filters, useMemo pagination)
+- [x] AI Finder (Gemini → Groq → OpenRouter → local fallback chain)
+- [x] Pose Detail pages (SSG, 30 poses)
+- [x] Tutorials page (server component, no client handlers)
+- [x] Auth pages (Login, Register, Forgot Password)
+- [x] Dashboard (tabs: overview, saved, history, preferences, privacy)
+- [x] Face Preview Studio (consent, canvas compositing)
 
-## File Structure Summary
+### Camera Studio (REAL MediaPipe)
+- [x] `useMediaPipe.ts` hook with real PoseLandmarker in VIDEO mode
+- [x] GPU delegate with CPU fallback
+- [x] `drawSkeleton()` — draws real detected skeleton on canvas overlay
+- [x] `computePoseScore()` — real joint-angle and position analysis
+- [x] `angleBetween()` — joint angle utility
+- [x] Real shoulder level, head tilt, elbow angle, hip level analysis
+- [x] Real "Body detected ✓" / "No body detected" status
+- [x] Real-time score (0–100) based on actual landmarks
+- [x] Actual guidance: "Lower your left shoulder", "Turn face right", etc.
+- [x] Loading state while model downloads
+- [x] Error handling for permission denied, no camera, model failure
+- [x] Removed all random feedback — ZERO simulated data
+
+### Festival Pose Studio (NEW)
+- [x] 30 festivals (19 Indian + 11 international)
+- [x] `/festivals` — browse with search/region/category/month filters
+- [x] `/festivals/[slug]` — detail page (SSG) with poses, outfits, tips
+- [x] `/festivals/calendar` — calendar view by month with variable date disclaimer
+- [x] Outfit guide per gender (traditional + modern + colours + notes)
+- [x] Photography tips, lighting, camera angles, backgrounds, accessories
+- [x] Festival-specific poses (male/female/unisex/couple/group)
+- [x] AI Finder → festival banner integration
+- [x] Variable date disclaimer (lunar/religious calendar events)
+- [x] Cultural respect: no stereotypes, regional variations acknowledged
+
+### AI (Multi-Provider Chain)
+- [x] Gemini (primary) → Groq (llama3-8b-8192) → OpenRouter (mistral-7b:free) → local
+- [x] Each provider timeout 10–15s with graceful fallback on 429/503
+- [x] Shared prompt builder + parsePoseResponse (handles markdown fences)
+- [x] Festival query detection → festivalSuggestion in response
+- [x] Rate limiting (10 req/min per IP)
+- [x] Input validation (max 500 chars)
+- [x] Server-side only — no API keys in client
+
+### Database
+- [x] `001_initial_schema.sql` — profiles, poses, categories, saved, search history, auth
+- [x] `002_festivals.sql` — festivals, festival_outfits, festival_poses, festival_collections, festival_dates, all with RLS
+
+## File Structure
 ```
 src/
 ├── app/
-│   ├── page.tsx                         ✅ Landing page
-│   ├── layout.tsx                       ✅ Root layout (fonts, metadata)
-│   ├── globals.css                      ✅ Design system tokens
-│   ├── explore/page.tsx                 ✅ Pose library & filters (lint fixed)
-│   ├── ai-finder/page.tsx               ✅ AI natural language search + festival banner
-│   ├── poses/[slug]/page.tsx            ✅ Pose detail (SSG)
-│   ├── camera/page.tsx                  ✅ Live camera studio (simulated feedback)
-│   ├── face-preview/page.tsx            ✅ Face preview canvas
-│   ├── tutorials/page.tsx               ✅ Tutorial library
-│   ├── dashboard/page.tsx               ✅ User dashboard
-│   ├── festivals/page.tsx               ✅ NEW — Festival Pose Studio main
-│   ├── festivals/[slug]/page.tsx        ✅ NEW — Festival detail (SSG)
-│   ├── festivals/calendar/page.tsx      ✅ NEW — Festival Calendar
-│   ├── auth/login/page.tsx              ✅ Login form
-│   ├── auth/register/page.tsx           ✅ Register form
-│   ├── auth/forgot-password/page.tsx    ✅ Password recovery
-│   └── api/ai/recommend/route.ts        ✅ AI API route + festival detection
+│   ├── page.tsx                    ✅ Landing
+│   ├── explore/page.tsx            ✅ Pose library
+│   ├── ai-finder/page.tsx          ✅ AI search + festival banner
+│   ├── camera/page.tsx             ✅ Real MediaPipe camera
+│   ├── face-preview/page.tsx       ✅ Canvas compositing
+│   ├── festivals/page.tsx          ✅ Festival Studio
+│   ├── festivals/[slug]/page.tsx   ✅ Festival detail (SSG)
+│   ├── festivals/calendar/page.tsx ✅ Festival calendar
+│   ├── tutorials/page.tsx          ✅ Tutorials (server component)
+│   ├── dashboard/page.tsx          ✅ User dashboard
+│   ├── poses/[slug]/page.tsx       ✅ Pose detail (SSG)
+│   ├── auth/                       ✅ Login, Register, Recovery
+│   └── api/ai/recommend/route.ts   ✅ Multi-provider AI chain
 ├── components/
-│   ├── layout/Navigation.tsx            ✅ Sticky nav + Festivals link
-│   ├── layout/Footer.tsx                ✅ Footer
-│   ├── poses/PoseCard.tsx               ✅ Pose card component
-│   ├── poses/PoseDetailClient.tsx       ✅ Pose detail client component
-│   └── festivals/FestivalDetailClient.tsx ✅ NEW — Festival detail component
+│   ├── layout/Navigation.tsx       ✅
+│   ├── layout/Footer.tsx           ✅ (use client added)
+│   ├── poses/PoseCard.tsx          ✅
+│   ├── poses/PoseDetailClient.tsx  ✅
+│   └── festivals/FestivalDetailClient.tsx ✅
 ├── data/
-│   ├── poses.ts                         ✅ 30+ poses with full metadata
-│   └── festivals.ts                     ✅ NEW — 30 festivals with poses, outfits, tips
-├── lib/
-│   ├── utils.ts                         ✅ Utility functions
-│   └── supabase/
-│       ├── client.ts                    ✅ Browser Supabase client
-│       └── server.ts                    ✅ Server Supabase client
-└── types/index.ts                       ✅ All TypeScript types + Festival types
+│   ├── poses.ts                    ✅ 30+ poses
+│   └── festivals.ts                ✅ 30 festivals
+├── hooks/
+│   └── useMediaPipe.ts             ✅ Real MediaPipe hook
+├── lib/supabase/                   ✅ Client + server
+└── types/index.ts                  ✅ All types
 
 supabase/migrations/
-├── 001_initial_schema.sql               ✅ Core schema
-└── 002_festivals.sql                    ✅ NEW — Festival tables + RLS
+├── 001_initial_schema.sql          ✅
+└── 002_festivals.sql               ✅
 
 tests/unit/
-├── poses.test.ts                        ✅ 17 tests
-├── utils.test.ts                        ✅ 14 tests
-└── festivals.test.ts                    ✅ NEW — 22 tests
+├── poses.test.ts                   ✅ 17 tests
+├── utils.test.ts                   ✅ 14 tests
+└── festivals.test.ts               ✅ 22 tests
 ```
 
-## Test Results
-```
-Test Files  3 passed (3)
-Tests      53 passed (53)
-TypeScript  0 errors
-ESLint      0 errors (pre-existing warnings only)
-```
+## Zero-Budget Status
+All implemented features run on free tiers:
+- Vercel Hobby: ✅ (non-commercial use)
+- Supabase Free: pending credentials
+- Gemini Free: pending credentials
+- Groq Free: optional backup
+- OpenRouter Free models: optional backup
+- MediaPipe: ✅ free CDN model
+- GitHub: pending GitHub CLI install
