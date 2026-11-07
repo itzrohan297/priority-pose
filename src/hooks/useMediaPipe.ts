@@ -12,15 +12,32 @@
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
+import {
+  LM,
+  POSE_CONNECTIONS,
+  type Landmark,
+  type PoseClassification,
+  type PoseMatchResult,
+  comparePoseToReference,
+  classifyPose,
+  calculateAngle,
+  normalizeLandmarks,
+} from "@/lib/camera/poseMatcher";
+import { getReferenceLandmarksForPose } from "@/data/referencePoses";
 
-// ── Types ─────────────────────────────────────────────────────────────────────
-
-export interface Landmark {
-  x: number;  // 0..1 normalized
-  y: number;  // 0..1 normalized
-  z: number;  // depth (relative)
-  visibility?: number;  // 0..1
-}
+// Re-export core pose matching utilities and types
+export {
+  LM,
+  POSE_CONNECTIONS,
+  type Landmark,
+  type PoseClassification,
+  type PoseMatchResult,
+  comparePoseToReference,
+  classifyPose,
+  calculateAngle,
+  normalizeLandmarks,
+  getReferenceLandmarksForPose,
+};
 
 export interface PoseResult {
   landmarks: Landmark[][] | null;
@@ -35,44 +52,6 @@ export type DetectorStatus =
   | "detecting"
   | "error"
   | "unsupported";
-
-// MediaPipe PoseLandmarker landmark indices (33-point BlazePose model)
-export const LM = {
-  NOSE: 0,
-  LEFT_EYE_INNER: 1, LEFT_EYE: 2, LEFT_EYE_OUTER: 3,
-  RIGHT_EYE_INNER: 4, RIGHT_EYE: 5, RIGHT_EYE_OUTER: 6,
-  LEFT_EAR: 7, RIGHT_EAR: 8,
-  MOUTH_LEFT: 9, MOUTH_RIGHT: 10,
-  LEFT_SHOULDER: 11, RIGHT_SHOULDER: 12,
-  LEFT_ELBOW: 13, RIGHT_ELBOW: 14,
-  LEFT_WRIST: 15, RIGHT_WRIST: 16,
-  LEFT_PINKY: 17, RIGHT_PINKY: 18,
-  LEFT_INDEX: 19, RIGHT_INDEX: 20,
-  LEFT_THUMB: 21, RIGHT_THUMB: 22,
-  LEFT_HIP: 23, RIGHT_HIP: 24,
-  LEFT_KNEE: 25, RIGHT_KNEE: 26,
-  LEFT_ANKLE: 27, RIGHT_ANKLE: 28,
-  LEFT_HEEL: 29, RIGHT_HEEL: 30,
-  LEFT_FOOT_INDEX: 31, RIGHT_FOOT_INDEX: 32,
-} as const;
-
-// Skeleton connections for drawing
-export const POSE_CONNECTIONS: [number, number][] = [
-  [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER],
-  [LM.LEFT_SHOULDER, LM.LEFT_ELBOW],
-  [LM.LEFT_ELBOW, LM.LEFT_WRIST],
-  [LM.RIGHT_SHOULDER, LM.RIGHT_ELBOW],
-  [LM.RIGHT_ELBOW, LM.RIGHT_WRIST],
-  [LM.LEFT_SHOULDER, LM.LEFT_HIP],
-  [LM.RIGHT_SHOULDER, LM.RIGHT_HIP],
-  [LM.LEFT_HIP, LM.RIGHT_HIP],
-  [LM.LEFT_HIP, LM.LEFT_KNEE],
-  [LM.LEFT_KNEE, LM.LEFT_ANKLE],
-  [LM.RIGHT_HIP, LM.RIGHT_KNEE],
-  [LM.RIGHT_KNEE, LM.RIGHT_ANKLE],
-  [LM.NOSE, LM.LEFT_SHOULDER],
-  [LM.NOSE, LM.RIGHT_SHOULDER],
-];
 
 // ── Hook ──────────────────────────────────────────────────────────────────────
 
@@ -299,122 +278,41 @@ export function angleBetween(
   return (Math.atan2(Math.abs(cross), dot) * 180) / Math.PI;
 }
 
+// ── Ghost Reference Skeleton Overlay ──────────────────────────────────────────
+
+export function drawReferenceGhost(
+  ctx: CanvasRenderingContext2D,
+  reference: Landmark[],
+  mirrored: boolean,
+  w: number,
+  h: number,
+  ghostColour = "rgba(201, 169, 110, 0.28)",
+  ghostDotColour = "rgba(201, 169, 110, 0.45)"
+) {
+  drawSkeleton(ctx, reference, mirrored, w, h, ghostColour, ghostDotColour);
+}
+
 // ── Pose similarity scoring ───────────────────────────────────────────────────
 
 /**
  * Computes a 0–100 score comparing detected landmarks against a reference
- * landmark set (normalized x,y). Uses joint-angle comparison on key body
- * joints, weighted by landmark visibility.
+ * landmark set. Uses deterministic joint-angle and normalized position
+ * matching with actionable feedback.
  */
 export function computePoseScore(
   detected: Landmark[],
-  // Reference: flat array of {x,y,z,visibility} in BlazePose order
-  _reference?: Landmark[]
-): { score: number; feedback: string[] } {
-  if (!detected || detected.length < 25) {
-    return { score: 0, feedback: ["Stand further back so your full body is visible"] };
-  }
-
-  const vis = (idx: number) => detected[idx]?.visibility ?? 0;
-  const lm = (idx: number) => detected[idx];
-
-  const feedback: string[] = [];
-  let totalScore = 0;
-  let checks = 0;
-
-  // ── Shoulder level ────────────────────────────────────────────────────────
-  if (vis(LM.LEFT_SHOULDER) > 0.6 && vis(LM.RIGHT_SHOULDER) > 0.6) {
-    const leftShoulder = lm(LM.LEFT_SHOULDER);
-    const rightShoulder = lm(LM.RIGHT_SHOULDER);
-    const shoulderDiff = Math.abs(leftShoulder.y - rightShoulder.y);
-    const shoulderScore = Math.max(0, 100 - shoulderDiff * 400);
-    totalScore += shoulderScore;
-    checks++;
-    if (shoulderDiff > 0.06) {
-      if (leftShoulder.y > rightShoulder.y) {
-        feedback.push("Lower your left shoulder slightly");
-      } else {
-        feedback.push("Lower your right shoulder slightly");
-      }
-    }
-  }
-
-  // ── Head tilt (nose vs ear midpoint) ─────────────────────────────────────
-  if (vis(LM.NOSE) > 0.6 && vis(LM.LEFT_EAR) > 0.5 && vis(LM.RIGHT_EAR) > 0.5) {
-    const nose = lm(LM.NOSE);
-    const earMidX = (lm(LM.LEFT_EAR).x + lm(LM.RIGHT_EAR).x) / 2;
-    const headTilt = Math.abs(nose.x - earMidX);
-    const headScore = Math.max(0, 100 - headTilt * 300);
-    totalScore += headScore;
-    checks++;
-    if (headTilt > 0.04) {
-      if (nose.x < earMidX) {
-        feedback.push("Turn your face slightly to the right");
-      } else {
-        feedback.push("Turn your face slightly to the left");
-      }
-    }
-  }
-
-  // ── Left elbow angle ────────────────────────────────────────────────────
-  if (vis(LM.LEFT_SHOULDER) > 0.6 && vis(LM.LEFT_ELBOW) > 0.6 && vis(LM.LEFT_WRIST) > 0.6) {
-    const elbowAngle = angleBetween(lm(LM.LEFT_SHOULDER), lm(LM.LEFT_ELBOW), lm(LM.LEFT_WRIST));
-    // Ideal range for most standing poses: 150–180° (arm hanging) or 90° (bent)
-    const elbowScore = elbowAngle > 120 ? 90 : Math.max(0, elbowAngle / 120 * 80);
-    totalScore += elbowScore;
-    checks++;
-    if (elbowAngle < 70) {
-      feedback.push("Extend your left arm a bit more");
-    }
-  }
-
-  // ── Right elbow angle ───────────────────────────────────────────────────
-  if (vis(LM.RIGHT_SHOULDER) > 0.6 && vis(LM.RIGHT_ELBOW) > 0.6 && vis(LM.RIGHT_WRIST) > 0.6) {
-    const elbowAngle = angleBetween(lm(LM.RIGHT_SHOULDER), lm(LM.RIGHT_ELBOW), lm(LM.RIGHT_WRIST));
-    const elbowScore = elbowAngle > 120 ? 90 : Math.max(0, elbowAngle / 120 * 80);
-    totalScore += elbowScore;
-    checks++;
-    if (elbowAngle < 70) {
-      feedback.push("Extend your right arm a bit more");
-    }
-  }
-
-  // ── Hip level ─────────────────────────────────────────────────────────────
-  if (vis(LM.LEFT_HIP) > 0.6 && vis(LM.RIGHT_HIP) > 0.6) {
-    const leftHip = lm(LM.LEFT_HIP);
-    const rightHip = lm(LM.RIGHT_HIP);
-    const hipDiff = Math.abs(leftHip.y - rightHip.y);
-    const hipScore = Math.max(0, 100 - hipDiff * 500);
-    totalScore += hipScore;
-    checks++;
-    if (hipDiff > 0.04) {
-      feedback.push("Balance your hips evenly");
-    }
-  }
-
-  // ── Body in frame (not too close, not too far) ────────────────────────────
-  if (vis(LM.NOSE) > 0.5 && vis(LM.LEFT_ANKLE) > 0.4 && vis(LM.RIGHT_ANKLE) > 0.4) {
-    const noseY = lm(LM.NOSE).y;
-    const ankleY = Math.max(lm(LM.LEFT_ANKLE).y, lm(LM.RIGHT_ANKLE).y);
-    const bodyHeight = ankleY - noseY;
-    if (bodyHeight < 0.5) {
-      feedback.push("Step back so your full body fits in frame");
-    } else if (noseY < 0.05) {
-      feedback.push("Move slightly downward or step back");
-    }
-    totalScore += bodyHeight > 0.45 ? 90 : 50;
-    checks++;
-  }
-
-  const finalScore = checks > 0 ? Math.round(totalScore / checks) : 50;
-
-  if (feedback.length === 0) {
-    if (finalScore >= 80) {
-      feedback.push("Great posture! Hold it steady");
-    } else {
-      feedback.push("Looking good — keep your body relaxed");
-    }
-  }
-
-  return { score: Math.min(100, Math.max(0, finalScore)), feedback: feedback.slice(0, 2) };
+  reference?: Landmark[]
+): {
+  score: number;
+  feedback: string[];
+  classification?: PoseClassification;
+  isCompleteBody?: boolean;
+} {
+  const result = comparePoseToReference(detected, reference);
+  return {
+    score: result.score,
+    feedback: result.feedback,
+    classification: result.classification,
+    isCompleteBody: result.isCompleteBody,
+  };
 }
