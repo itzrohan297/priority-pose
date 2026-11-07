@@ -146,11 +146,59 @@ export const REF_LEANING_WALL: Landmark[] = createLandmarks({
 });
 
 /**
+ * 7. Side Profile Standing (Body rotated 90°, shoulders compressed horizontally)
+ */
+export const REF_SIDE_PROFILE_STANDING: Landmark[] = createLandmarks({
+  0: { x: 0.46, y: 0.16 }, // nose pointing left
+  7: { x: 0.52, y: 0.15 }, // left ear visible
+  8: { x: 0.50, y: 0.15, visibility: 0.3 }, // right ear occluded
+  11: { x: 0.48, y: 0.28 }, // left shoulder (front of profile)
+  12: { x: 0.52, y: 0.28, visibility: 0.4 }, // right shoulder (back of profile)
+  13: { x: 0.46, y: 0.42 }, // left elbow
+  14: { x: 0.50, y: 0.42, visibility: 0.3 },
+  15: { x: 0.47, y: 0.53 }, // left wrist
+  16: { x: 0.50, y: 0.53, visibility: 0.3 },
+  23: { x: 0.49, y: 0.52 }, // left hip
+  24: { x: 0.51, y: 0.52, visibility: 0.4 },
+  25: { x: 0.48, y: 0.72 }, // left knee
+  26: { x: 0.52, y: 0.72, visibility: 0.4 },
+  27: { x: 0.47, y: 0.90 }, // left ankle
+  28: { x: 0.52, y: 0.90, visibility: 0.4 },
+});
+
+/**
+ * 8. Three-Quarter Angle Standing (Editorial 45° stance)
+ */
+export const REF_THREE_QUARTER_STANDING: Landmark[] = createLandmarks({
+  0: { x: 0.48, y: 0.16 },
+  7: { x: 0.44, y: 0.15 },
+  8: { x: 0.53, y: 0.15 },
+  11: { x: 0.43, y: 0.28 }, // front shoulder
+  12: { x: 0.56, y: 0.29 }, // angled back shoulder
+  13: { x: 0.38, y: 0.42 },
+  14: { x: 0.60, y: 0.42 },
+  15: { x: 0.43, y: 0.53 },
+  16: { x: 0.57, y: 0.53 },
+  23: { x: 0.46, y: 0.52 },
+  24: { x: 0.54, y: 0.52 },
+  25: { x: 0.44, y: 0.72 },
+  26: { x: 0.55, y: 0.72 },
+  27: { x: 0.43, y: 0.90 },
+  28: { x: 0.56, y: 0.90 },
+});
+
+/**
  * Map a pose slug, ID, or category to its best-fit canonical reference landmark set.
  */
 export function getReferenceLandmarksForPose(slugOrCategory: string): Landmark[] {
   const s = (slugOrCategory || "").toLowerCase();
 
+  if (s.includes("side") || s.includes("profile") || s.includes("lateral")) {
+    return REF_SIDE_PROFILE_STANDING;
+  }
+  if (s.includes("three-quarter") || s.includes("3/4") || s.includes("quarter")) {
+    return REF_THREE_QUARTER_STANDING;
+  }
   if (s.includes("cross") || s.includes("arms-crossed")) {
     return REF_STANDING_CROSSED;
   }

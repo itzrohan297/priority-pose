@@ -6,7 +6,7 @@
  */
 
 import { POSES, searchPoses, filterPoses } from "@/data/poses";
-import type { Pose } from "@/types";
+// (types re-exported via types.ts)
 import type { AIRecommendationResult } from "./types";
 
 const GENDER_KEYWORDS = {

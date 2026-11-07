@@ -1,5 +1,6 @@
 /**
- * poseMatcher.ts — Real MediaPipe Landmark Matching, Angle Computation & Pose Classification
+ * poseMatcher.ts — Real MediaPipe Landmark Matching, Angle Computation,
+ * Framing Guidance, Orientation Detection & Pose Classification.
  *
  * Deterministic mathematical pose intelligence for Camera Studio.
  * Zero LLM overhead per frame: runs 60fps in browser client.
@@ -51,6 +52,7 @@ export const POSE_CONNECTIONS: [number, number][] = [
 ];
 
 export type PoseCategoryType = "standing" | "sitting" | "leaning" | "walking" | "dynamic" | "unknown";
+export type BodyOrientation = "front" | "three_quarter" | "side_left" | "side_right";
 
 export interface PoseClassification {
   type: PoseCategoryType;
@@ -58,6 +60,14 @@ export interface PoseClassification {
   reason: string;
   isTorsoUpright: boolean;
   hipKneeAlignment: "extended" | "flexed" | "asymmetric";
+  orientation: BodyOrientation;
+}
+
+export interface FramingGuidance {
+  status: "optimal" | "too_close" | "too_far" | "off_center_left" | "off_center_right" | "feet_cut_off" | "head_cut_off" | "no_body";
+  message: string;
+  isOptimal: boolean;
+  bounds?: { minX: number; maxX: number; minY: number; maxY: number };
 }
 
 export interface JointAngleSet {
@@ -80,7 +90,14 @@ export interface PoseMatchResult {
   classification: PoseClassification;
   matchQuality: "perfect" | "close" | "moderate" | "poor";
   jointDifferences: Partial<Record<keyof JointAngleSet, number>>;
+  framing: FramingGuidance;
+  occludedLimbs: string[];
 }
+
+export const isVisible = (lm?: Landmark, minConfidence = 0.45): boolean => {
+  if (!lm) return false;
+  return (lm.visibility ?? 1) >= minConfidence;
+};
 
 // ── Landmark Vector Normalization ─────────────────────────────────────────────
 
@@ -151,11 +168,6 @@ export function calculateAngle(a: Landmark, b: Landmark, c: Landmark): number {
   return Math.round((Math.acos(cosAngle) * 180) / Math.PI);
 }
 
-const isVisible = (lm?: Landmark, minConfidence = 0.45): boolean => {
-  if (!lm) return false;
-  return (lm.visibility ?? 1) >= minConfidence;
-};
-
 /**
  * Computes all key anatomical joint angles from a set of landmarks.
  */
@@ -211,10 +223,203 @@ export function extractJointAngles(lms: Landmark[], minConfidence = 0.45): Joint
   };
 }
 
+// ── Body Orientation Detection ────────────────────────────────────────────────
+
+/**
+ * Detects whether the user is facing front, three-quarter (45°), or side profile.
+ * Evaluates shoulder compression relative to torso length and face landmark visibility.
+ */
+export function detectBodyOrientation(lms: Landmark[]): { orientation: BodyOrientation; confidence: number; ratio: number } {
+  if (!lms || lms.length < 15) {
+    return { orientation: "front", confidence: 0, ratio: 1.0 };
+  }
+
+  const ls = lms[LM.LEFT_SHOULDER];
+  const rs = lms[LM.RIGHT_SHOULDER];
+  const lh = lms[LM.LEFT_HIP];
+  const rh = lms[LM.RIGHT_HIP];
+  const nose = lms[LM.NOSE];
+  const le = lms[LM.LEFT_EAR];
+  const re = lms[LM.RIGHT_EAR];
+
+  if (!ls || !rs || !lh || !rh) {
+    return { orientation: "front", confidence: 0.5, ratio: 1.0 };
+  }
+
+  const shoulderWidth = Math.hypot(ls.x - rs.x, ls.y - rs.y);
+  const midShoulderY = (ls.y + rs.y) / 2;
+  const midHipY = (lh.y + rh.y) / 2;
+  const torsoHeight = Math.max(0.1, Math.abs(midHipY - midShoulderY));
+
+  const ratio = shoulderWidth / torsoHeight;
+
+  // Front facing: shoulders are wide relative to torso
+  if (ratio > 0.65) {
+    return { orientation: "front", confidence: Math.min(0.98, ratio), ratio };
+  }
+
+  // Side profile: shoulders compressed
+  if (ratio < 0.35) {
+    // Determine which side is facing the camera
+    let isLeftSide = false;
+    if (nose && isVisible(nose)) {
+      isLeftSide = nose.x < ((ls.x + rs.x) / 2);
+    } else if (le && re) {
+      isLeftSide = (le.visibility ?? 1) > (re.visibility ?? 1);
+    }
+    const side: BodyOrientation = isLeftSide ? "side_left" : "side_right";
+    return { orientation: side, confidence: 0.88, ratio };
+  }
+
+  // Three-quarter view (45° angle)
+  return { orientation: "three_quarter", confidence: 0.82, ratio };
+}
+
+// ── Framing & Safe Margins Guidance ──────────────────────────────────────────
+
+/**
+ * Analyzes video framing to ensure the entire body remains visible within the camera view.
+ * Identifies if user is too close, too far, clipped by edge, or off-center.
+ */
+export function checkFramingGuidance(landmarks: Landmark[]): FramingGuidance {
+  if (!landmarks || landmarks.length < 15) {
+    return {
+      status: "no_body",
+      message: "No person detected — step in front of camera",
+      isOptimal: false,
+    };
+  }
+
+  // Find bounding box of visible landmarks
+  let minX = 1, maxX = 0, minY = 1, maxY = 0;
+  let visibleCount = 0;
+
+  for (const lm of landmarks) {
+    if (isVisible(lm, 0.35)) {
+      visibleCount++;
+      if (lm.x < minX) minX = lm.x;
+      if (lm.x > maxX) maxX = lm.x;
+      if (lm.y < minY) minY = lm.y;
+      if (lm.y > maxY) maxY = lm.y;
+    }
+  }
+
+  if (visibleCount < 8) {
+    return {
+      status: "no_body",
+      message: "Body partially detected — step into camera view",
+      isOptimal: false,
+    };
+  }
+
+  const bounds = { minX, maxX, minY, maxY };
+  const height = maxY - minY;
+  const centerX = (minX + maxX) / 2;
+
+  // 1. Check head cut off (touching top boundary)
+  const nose = landmarks[LM.NOSE];
+  if (minY < 0.03 || (nose && isVisible(nose) && nose.y < 0.05)) {
+    return {
+      status: "head_cut_off",
+      message: "Tilt camera up or step back — head cut off at top",
+      isOptimal: false,
+      bounds,
+    };
+  }
+
+  // 2. Check feet cut off (touching bottom boundary while ankles/knees detected)
+  const la = landmarks[LM.LEFT_ANKLE];
+  const ra = landmarks[LM.RIGHT_ANKLE];
+  const hasAnkles = isVisible(la, 0.35) || isVisible(ra, 0.35);
+  if (maxY > 0.96 && hasAnkles) {
+    return {
+      status: "feet_cut_off",
+      message: "Step backwards so your feet remain inside the frame",
+      isOptimal: false,
+      bounds,
+    };
+  }
+
+  // 3. Check too close (occupying too much vertical frame)
+  if (height > 0.88) {
+    return {
+      status: "too_close",
+      message: "Step backwards — you are too close to the camera",
+      isOptimal: false,
+      bounds,
+    };
+  }
+
+  // 4. Check too far
+  if (height < 0.32) {
+    return {
+      status: "too_far",
+      message: "Move closer to the camera for clearer pose detection",
+      isOptimal: false,
+      bounds,
+    };
+  }
+
+  // 5. Check off-center horizontal alignment
+  if (centerX < 0.32) {
+    return {
+      status: "off_center_left",
+      message: "Move to your right to center yourself in the frame",
+      isOptimal: false,
+      bounds,
+    };
+  }
+  if (centerX > 0.68) {
+    return {
+      status: "off_center_right",
+      message: "Move to your left to center yourself in the frame",
+      isOptimal: false,
+      bounds,
+    };
+  }
+
+  return {
+    status: "optimal",
+    message: "Perfect camera framing — hold steady",
+    isOptimal: true,
+    bounds,
+  };
+}
+
+// ── Occlusion Detection ───────────────────────────────────────────────────────
+
+/**
+ * Honestly identifies which limbs or key body anchors are occluded or missing.
+ */
+export function detectOccludedLimbs(landmarks: Landmark[]): string[] {
+  if (!landmarks || landmarks.length < 25) {
+    return ["Full body not detected"];
+  }
+
+  const occlusions: string[] = [];
+
+  const lw = landmarks[LM.LEFT_WRIST];
+  const rw = landmarks[LM.RIGHT_WRIST];
+  const le = landmarks[LM.LEFT_ELBOW];
+  const re = landmarks[LM.RIGHT_ELBOW];
+  const lk = landmarks[LM.LEFT_KNEE];
+  const rk = landmarks[LM.RIGHT_KNEE];
+  const la = landmarks[LM.LEFT_ANKLE];
+  const ra = landmarks[LM.RIGHT_ANKLE];
+
+  if (!isVisible(lw) && !isVisible(le)) occlusions.push("Left arm occluded");
+  if (!isVisible(rw) && !isVisible(re)) occlusions.push("Right arm occluded");
+  if (!isVisible(lk) && !isVisible(rk)) occlusions.push("Knees / lower body occluded");
+  if (!isVisible(la) && !isVisible(ra) && (isVisible(lk) || isVisible(rk))) occlusions.push("Feet / ankles not visible");
+
+  return occlusions;
+}
+
 // ── Pose Classification ───────────────────────────────────────────────────────
 
 /**
- * Deterministically classifies the body pose into standing, sitting, leaning, or dynamic/walking.
+ * Deterministically classifies the body pose into standing, sitting, leaning, or dynamic/walking,
+ * including 3D orientation.
  */
 export function classifyPose(lms: Landmark[]): PoseClassification {
   if (!lms || lms.length < 25) {
@@ -224,14 +429,12 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
       reason: "Insufficient landmarks detected",
       isTorsoUpright: false,
       hipKneeAlignment: "extended",
+      orientation: "front",
     };
   }
 
   const angles = extractJointAngles(lms, 0.4);
-  const ls = lms[LM.LEFT_SHOULDER];
-  const rs = lms[LM.RIGHT_SHOULDER];
-  const lh = lms[LM.LEFT_HIP];
-  const rh = lms[LM.RIGHT_HIP];
+  const orientationData = detectBodyOrientation(lms);
   const lk = lms[LM.LEFT_KNEE];
   const rk = lms[LM.RIGHT_KNEE];
 
@@ -239,7 +442,7 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
   const spineTilt = angles.spineAngle ?? 0;
   const isUpright = spineTilt < 14;
 
-  // 1. Check Sitting: hips and knees flexed significantly (< 130°) and hip-to-knee vertical drop is small
+  // 1. Check Sitting: hips and knees flexed significantly (< 135°)
   if (hasLowerBody) {
     const lkAngle = angles.leftKnee;
     const rkAngle = angles.rightKnee;
@@ -256,11 +459,12 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
         reason: "Hips and knees are flexed in a seated geometry",
         isTorsoUpright: isUpright,
         hipKneeAlignment: "flexed",
+        orientation: orientationData.orientation,
       };
     }
   }
 
-  // 2. Check Leaning: spine tilt > 14° from vertical or significant shoulder/hip tilt asymmetry
+  // 2. Check Leaning: spine tilt >= 14° from vertical
   if (spineTilt >= 14) {
     return {
       type: "leaning",
@@ -268,6 +472,7 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
       reason: `Torso tilted by ${spineTilt}° from vertical`,
       isTorsoUpright: false,
       hipKneeAlignment: "extended",
+      orientation: orientationData.orientation,
     };
   }
 
@@ -286,6 +491,7 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
         reason: "Asymmetric leg positioning or wide stride indicating dynamic step",
         isTorsoUpright: isUpright,
         hipKneeAlignment: "asymmetric",
+        orientation: orientationData.orientation,
       };
     }
   }
@@ -297,6 +503,7 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
     reason: "Upright spine and extended hip/knee geometry",
     isTorsoUpright: isUpright,
     hipKneeAlignment: "extended",
+    orientation: orientationData.orientation,
   };
 }
 
@@ -333,7 +540,7 @@ export function checkBodyCompleteness(landmarks: Landmark[]): { isComplete: bool
 
 /**
  * Compares detected live landmarks to a reference pose landmark set.
- * Returns a 0..100 similarity score, classification, and targeted posture corrections.
+ * Returns a 0..100 similarity score, classification, framing analysis, and targeted posture corrections.
  */
 export function comparePoseToReference(
   detected: Landmark[],
@@ -341,15 +548,19 @@ export function comparePoseToReference(
 ): PoseMatchResult {
   const completeness = checkBodyCompleteness(detected);
   const classification = classifyPose(detected);
+  const framing = checkFramingGuidance(detected);
+  const occludedLimbs = detectOccludedLimbs(detected);
 
   if (!completeness.isComplete) {
     return {
       score: 0,
-      feedback: [completeness.reason || "Step back so your full body is visible"],
+      feedback: [completeness.reason || framing.message || "Step back so your full body is visible"],
       isCompleteBody: false,
       classification,
       matchQuality: "poor",
       jointDifferences: {},
+      framing,
+      occludedLimbs,
     };
   }
 
@@ -357,12 +568,27 @@ export function comparePoseToReference(
   const feedback: string[] = [];
   const jointDiffs: Partial<Record<keyof JointAngleSet, number>> = {};
 
+  // If framing needs adjustment, prioritize framing guidance as the first feedback
+  if (!framing.isOptimal && framing.status !== "optimal") {
+    feedback.push(framing.message);
+  }
+
   // If no reference is provided, perform anatomical posture analysis
   if (!reference || reference.length === 0) {
-    return evaluateAnatomicalPosture(detected, detectedAngles, classification);
+    return evaluateAnatomicalPosture(detected, detectedAngles, classification, framing, occludedLimbs, feedback);
   }
 
   const refAngles = extractJointAngles(reference, 0.2);
+  const refOrientation = detectBodyOrientation(reference);
+
+  // Check orientation match for side-facing / profile poses
+  if (refOrientation.orientation !== "front" && classification.orientation !== refOrientation.orientation) {
+    if (refOrientation.orientation.includes("side")) {
+      feedback.push("Turn sideways (profile view) to match reference pose");
+    } else if (refOrientation.orientation === "three_quarter") {
+      feedback.push("Turn 45° for a three-quarter angled stance");
+    }
+  }
 
   // Compare each joint angle
   const angleKeys: (keyof JointAngleSet)[] = [
@@ -389,7 +615,7 @@ export function comparePoseToReference(
       angleCount++;
 
       // Formulate feedback for top mismatches
-      if (diff > 25) {
+      if (diff > 25 && feedback.length < 3) {
         if (key === "leftElbow") {
           feedback.push(detVal < refVal ? "Extend your left arm a bit more" : "Bend your left elbow more");
         } else if (key === "rightElbow") {
@@ -402,6 +628,14 @@ export function comparePoseToReference(
           feedback.push("Adjust your knee bend to match the pose silhouette");
         }
       }
+    }
+  }
+
+  // Check spine vertical alignment difference
+  if (detectedAngles.spineAngle !== null && refAngles.spineAngle !== null) {
+    const spineDiff = Math.abs(detectedAngles.spineAngle - refAngles.spineAngle);
+    if (spineDiff > 12 && feedback.length < 3) {
+      feedback.push(detectedAngles.spineAngle > refAngles.spineAngle ? "Straighten your back and stand tall" : "Lean your torso slightly to match the angle");
     }
   }
 
@@ -444,11 +678,13 @@ export function comparePoseToReference(
 
   return {
     score: Math.min(100, Math.max(0, finalScore)),
-    feedback: feedback.slice(0, 2),
+    feedback: feedback.slice(0, 3),
     isCompleteBody: true,
     classification,
     matchQuality,
     jointDifferences: jointDiffs,
+    framing,
+    occludedLimbs,
   };
 }
 
@@ -458,9 +694,12 @@ export function comparePoseToReference(
 function evaluateAnatomicalPosture(
   detected: Landmark[],
   angles: JointAngleSet,
-  classification: PoseClassification
+  classification: PoseClassification,
+  framing: FramingGuidance,
+  occludedLimbs: string[],
+  priorFeedback: string[]
 ): PoseMatchResult {
-  const feedback: string[] = [];
+  const feedback: string[] = [...priorFeedback];
   let score = 85;
 
   // 1. Shoulder level check
@@ -501,10 +740,12 @@ function evaluateAnatomicalPosture(
   const finalScore = Math.min(100, Math.max(30, score));
   return {
     score: finalScore,
-    feedback: feedback.slice(0, 2),
+    feedback: feedback.slice(0, 3),
     isCompleteBody: true,
     classification,
     matchQuality: finalScore >= 80 ? "close" : "moderate",
     jointDifferences: {},
+    framing,
+    occludedLimbs,
   };
 }

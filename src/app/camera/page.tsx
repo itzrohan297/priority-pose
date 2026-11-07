@@ -4,48 +4,116 @@ import { useState, useRef, useEffect, useCallback, Suspense } from "react";
 import { useSearchParams } from "next/navigation";
 import { motion, AnimatePresence } from "framer-motion";
 import {
-  Camera, CameraOff, RotateCcw, Download, Timer, Info, Loader2
+  Camera, CameraOff, RotateCcw, Download, Timer, Info, Loader2,
+  AlertTriangle, Sparkles, CheckCircle2,
+  ChevronRight, Volume2, VolumeX, User
 } from "lucide-react";
 import Navigation from "@/components/layout/Navigation";
 import { getPoseBySlug, POSES } from "@/data/poses";
 import type { Pose } from "@/types";
-import Link from "next/link";
 import {
   useMediaPipe,
   drawSkeleton,
-  drawReferenceGhost,
+  drawDottedTargetSkeleton,
   computePoseScore,
+  checkFrameLuminance,
   getReferenceLandmarksForPose,
   type PoseResult,
-  type DetectorStatus,
+  type FramingGuidance,
+  type PoseClassification,
 } from "@/hooks/useMediaPipe";
+
+// Synthesize camera shutter click using Web Audio API (Zero external assets)
+function playShutterSound() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(800, ctx.currentTime);
+    osc.frequency.exponentialRampToValueAtTime(120, ctx.currentTime + 0.08);
+
+    gain.gain.setValueAtTime(0.3, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.01, ctx.currentTime + 0.08);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start();
+    osc.stop(ctx.currentTime + 0.08);
+  } catch {
+    // AudioContext not allowed or unsupported
+  }
+}
+
+// Chime when pose hits >85% alignment
+function playAlignmentChime() {
+  try {
+    const AudioCtx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
+    if (!AudioCtx) return;
+    const ctx = new AudioCtx();
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+
+    osc.type = "sine";
+    osc.frequency.setValueAtTime(587.33, ctx.currentTime); // D5
+    osc.frequency.setValueAtTime(880, ctx.currentTime + 0.08); // A5
+
+    gain.gain.setValueAtTime(0.15, ctx.currentTime);
+    gain.gain.exponentialRampToValueAtTime(0.001, ctx.currentTime + 0.25);
+
+    osc.connect(gain);
+    gain.connect(ctx.destination);
+
+    osc.start();
+    osc.stop(ctx.currentTime + 0.25);
+  } catch {
+    // Ignore
+  }
+}
 
 function CameraStudioContent() {
   const searchParams = useSearchParams();
   const poseSlug = searchParams.get("pose");
 
   const [selectedPose, setSelectedPose] = useState<Pose | null>(
-    poseSlug ? (getPoseBySlug(poseSlug) || null) : null
+    poseSlug ? (getPoseBySlug(poseSlug) || POSES[0]) : POSES[0]
   );
   const [cameraActive, setCameraActive] = useState(false);
   const [facing, setFacing] = useState<"user" | "environment">("user");
+  const [isMirrored, setIsMirrored] = useState(true);
   const [permission, setPermission] = useState<"granted" | "denied" | "prompt" | "unknown">("unknown");
   const [cameraError, setCameraError] = useState("");
   const [capturedImage, setCapturedImage] = useState<string | null>(null);
   const [countdown, setCountdown] = useState<number | null>(null);
+  const [selectedTimer, setSelectedTimer] = useState<3 | 5 | 10>(3);
   const [score, setScore] = useState(0);
   const [feedback, setFeedback] = useState<string[]>([]);
-  const [showOverlay, setShowOverlay] = useState(true);
+  const [framingInfo, setFramingInfo] = useState<FramingGuidance | null>(null);
+  const [classification, setClassification] = useState<PoseClassification | null>(null);
+  const [occludedLimbs, setOccludedLimbs] = useState<string[]>([]);
+  const [isLowLight, setIsLowLight] = useState(false);
+
+  // Overlay visual modes
+  const [showTargetSkeleton, setShowTargetSkeleton] = useState(true);
+  const [showUserSkeleton, setShowUserSkeleton] = useState(true);
   const [showGuideLines, setShowGuideLines] = useState(true);
-  const [posePickerOpen, setPosePickerOpen] = useState(!selectedPose);
+  const [showModelPip, setShowModelPip] = useState(true);
+  const [soundEnabled, setSoundEnabled] = useState(true);
+  const [posePickerOpen, setPosePickerOpen] = useState(false);
   const [landmarksVisible, setLandmarksVisible] = useState(false);
+  const [flashActive, setFlashActive] = useState(false);
 
   const videoRef = useRef<HTMLVideoElement>(null);
-  const canvasRef = useRef<HTMLCanvasElement>(null);         // hidden — for capture
-  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);  // visible — for skeleton
+  const canvasRef = useRef<HTMLCanvasElement>(null);         // hidden — for photo capture
+  const overlayCanvasRef = useRef<HTMLCanvasElement>(null);  // visible — for skeleton & HUD
   const streamRef = useRef<MediaStream | null>(null);
   const countdownRef = useRef<ReturnType<typeof setInterval> | null>(null);
-  const containerRef = useRef<HTMLDivElement>(null);
+  const lastChimeTimeRef = useRef<number>(0);
+  const lumaCheckCounterRef = useRef<number>(0);
 
   // ── Pose detection result handler ──────────────────────────────────────────
   const handlePoseResult = useCallback((result: PoseResult) => {
@@ -56,7 +124,7 @@ function CameraStudioContent() {
     const ctx = overlayCanvas.getContext("2d");
     if (!ctx) return;
 
-    // Keep canvas sized to video
+    // Synchronize canvas size to video aspect
     if (overlayCanvas.width !== video.videoWidth || overlayCanvas.height !== video.videoHeight) {
       overlayCanvas.width = video.videoWidth || 640;
       overlayCanvas.height = video.videoHeight || 480;
@@ -64,34 +132,57 @@ function CameraStudioContent() {
 
     ctx.clearRect(0, 0, overlayCanvas.width, overlayCanvas.height);
 
-    if (!showOverlay) return;
+    // Periodically check ambient lighting (every 30 frames)
+    lumaCheckCounterRef.current++;
+    if (lumaCheckCounterRef.current % 30 === 0) {
+      const luma = checkFrameLuminance(video);
+      setIsLowLight(luma.isLowLight);
+    }
 
-    // Retrieve reference landmarks if a pose is selected
+    // Retrieve reference landmarks for the selected pose
     const refLms = selectedPose ? getReferenceLandmarksForPose(selectedPose.slug) : undefined;
+    const mirrored = facing === "user" && isMirrored;
 
-    // Draw ghost reference silhouette overlay if available
-    if (refLms) {
-      drawReferenceGhost(ctx, refLms, facing === "user", overlayCanvas.width, overlayCanvas.height);
+    // Draw Dotted Target Skeleton overlay
+    if (showTargetSkeleton && refLms) {
+      drawDottedTargetSkeleton(ctx, refLms, mirrored, overlayCanvas.width, overlayCanvas.height, score >= 80);
     }
 
     const lms = result.landmarks?.[0];
     if (!lms || lms.length === 0) {
       setLandmarksVisible(false);
+      setScore(0);
+      setFeedback(["Step back into frame so your body is visible"]);
+      setFramingInfo(null);
+      setOccludedLimbs([]);
       return;
     }
 
     setLandmarksVisible(true);
 
     // Draw real detected user skeleton
-    drawSkeleton(ctx, lms, facing === "user", overlayCanvas.width, overlayCanvas.height);
+    if (showUserSkeleton) {
+      const userColor = score >= 80 ? "rgba(16, 185, 129, 0.9)" : "rgba(201, 169, 110, 0.85)";
+      const userDotColor = score >= 80 ? "rgba(16, 185, 129, 1.0)" : "rgba(201, 169, 110, 1.0)";
+      drawSkeleton(ctx, lms, mirrored, overlayCanvas.width, overlayCanvas.height, userColor, userDotColor);
+    }
 
     // Compute real pose score against target reference pose
     if (cameraActive) {
-      const { score: s, feedback: fb } = computePoseScore(lms, refLms);
+      const { score: s, feedback: fb, framing, classification: cls, occludedLimbs: occ } = computePoseScore(lms, refLms);
       setScore(s);
       setFeedback(fb);
+      if (framing) setFramingInfo(framing);
+      if (cls) setClassification(cls);
+      if (occ) setOccludedLimbs(occ);
+
+      // Play chime if user enters high-alignment zone
+      if (s >= 85 && soundEnabled && Date.now() - lastChimeTimeRef.current > 4000) {
+        playAlignmentChime();
+        lastChimeTimeRef.current = Date.now();
+      }
     }
-  }, [showOverlay, facing, selectedPose, cameraActive]);
+  }, [showTargetSkeleton, showUserSkeleton, facing, isMirrored, selectedPose, cameraActive, score, soundEnabled]);
 
   // ── MediaPipe hook ─────────────────────────────────────────────────────────
   const { status: detectorStatus, error: detectorError } = useMediaPipe({
@@ -100,15 +191,11 @@ function CameraStudioContent() {
     onResult: handlePoseResult,
   });
 
-  // Show clear detector status
-  const detectorReady = detectorStatus === "ready" || detectorStatus === "detecting";
-
   // ── Camera controls ────────────────────────────────────────────────────────
   const startCamera = async () => {
     setCameraError("");
     setCapturedImage(null);
 
-    // Clear previous stream
     if (streamRef.current) {
       streamRef.current.getTracks().forEach((t) => t.stop());
       streamRef.current = null;
@@ -134,11 +221,11 @@ function CameraStudioContent() {
       const error = err as Error;
       if (error.name === "NotAllowedError" || error.name === "PermissionDeniedError") {
         setPermission("denied");
-        setCameraError("Camera permission denied. Please allow camera access in your browser settings.");
-      } else if (error.name === "NotFoundError") {
-        setCameraError("No camera found on this device.");
+        setCameraError("Camera access denied. Please enable camera access in your browser site permissions to use Camera Studio.");
+      } else if (error.name === "NotFoundError" || error.name === "DevicesNotFoundError") {
+        setCameraError("No camera device was detected on your system.");
       } else {
-        setCameraError(`Could not access camera: ${error.message}`);
+        setCameraError(`Camera connection error: ${error.message}`);
       }
     }
   };
@@ -156,8 +243,8 @@ function CameraStudioContent() {
     setScore(0);
     setFeedback([]);
     setLandmarksVisible(false);
+    setFramingInfo(null);
 
-    // Clear overlay canvas
     const oc = overlayCanvasRef.current;
     if (oc) oc.getContext("2d")?.clearRect(0, 0, oc.width, oc.height);
   }, []);
@@ -166,24 +253,14 @@ function CameraStudioContent() {
     const newFacing = facing === "user" ? "environment" : "user";
     stopCamera();
     setFacing(newFacing);
-    // Delay so state updates settle before startCamera reads facing
+    setIsMirrored(newFacing === "user");
     setTimeout(() => {
-      setFacing(newFacing);
-    }, 50);
+      startCamera();
+    }, 100);
   };
 
-  // Re-start when facing changes (after flip)
-  const facingRef = useRef(facing);
-  useEffect(() => {
-    if (facingRef.current !== facing && !capturedImage) {
-      facingRef.current = facing;
-      startCamera();
-    }
-  // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [facing]);
-
   // ── Countdown & capture ────────────────────────────────────────────────────
-  const startCountdown = (seconds = 3) => {
+  const startCountdown = (seconds = selectedTimer) => {
     if (!cameraActive || !videoRef.current) return;
     setCountdown(seconds);
     let remaining = seconds;
@@ -203,16 +280,22 @@ function CameraStudioContent() {
     if (!videoRef.current || !canvasRef.current) return;
     const video = videoRef.current;
     const canvas = canvasRef.current;
-    canvas.width = video.videoWidth;
-    canvas.height = video.videoHeight;
+    canvas.width = video.videoWidth || 1280;
+    canvas.height = video.videoHeight || 720;
     const ctx = canvas.getContext("2d");
     if (!ctx) return;
-    if (facing === "user") {
+
+    if (soundEnabled) playShutterSound();
+    setFlashActive(true);
+    setTimeout(() => setFlashActive(false), 200);
+
+    const mirrored = facing === "user" && isMirrored;
+    if (mirrored) {
       ctx.translate(canvas.width, 0);
       ctx.scale(-1, 1);
     }
     ctx.drawImage(video, 0, 0);
-    setCapturedImage(canvas.toDataURL("image/jpeg", 0.92));
+    setCapturedImage(canvas.toDataURL("image/jpeg", 0.94));
   };
 
   const savePhoto = () => {
@@ -231,7 +314,7 @@ function CameraStudioContent() {
   // Cleanup on unmount
   useEffect(() => { return stopCamera; }, [stopCamera]);
 
-  // ── Overlay canvas sizing on resize ───────────────────────────────────────
+  // Window resize handler for overlay canvas
   useEffect(() => {
     const resizeOverlay = () => {
       const oc = overlayCanvasRef.current;
@@ -245,269 +328,396 @@ function CameraStudioContent() {
     return () => window.removeEventListener("resize", resizeOverlay);
   }, []);
 
-  // ── Status label for UI ───────────────────────────────────────────────────
-  function detectorLabel(s: DetectorStatus): string {
-    switch (s) {
-      case "loading": return "Loading AI model…";
-      case "ready": return "AI model ready";
-      case "detecting": return landmarksVisible ? "Body detected ✓" : "No body detected — step back";
-      case "error": return "AI unavailable";
-      default: return "";
-    }
+  function getScoreColor(val: number): string {
+    if (val >= 80) return "var(--color-green, #10b981)";
+    if (val >= 60) return "var(--color-accent, #c9a96e)";
+    return "var(--color-red, #ef4444)";
   }
 
   return (
     <>
       <Navigation />
-      <main style={{ paddingTop: "64px", background: "#000", minHeight: "100vh" }}>
-        <div style={{ display: "grid", gridTemplateColumns: "1fr 320px", height: "calc(100vh - 64px)" }} className="camera-layout">
+      <main style={{ paddingTop: "64px", background: "#060608", minHeight: "100vh", color: "#f3f3f3" }}>
+        <div style={{ display: "grid", gridTemplateColumns: "1fr 360px", height: "calc(100vh - 64px)" }} className="camera-layout">
 
-          {/* ─── Main camera area ──────────────────────────────────────────── */}
-          <div ref={containerRef} style={{ position: "relative", background: "#000", overflow: "hidden" }}>
+          {/* ─── Main Viewfinder Area ─────────────────────────────────────────── */}
+          <div style={{ position: "relative", background: "#050507", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>
 
-            {/* Pre-launch state */}
+            {/* Flash Effect */}
+            {flashActive && (
+              <div style={{ position: "absolute", inset: 0, background: "#fff", zIndex: 60, opacity: 0.9, pointerEvents: "none" }} />
+            )}
+
+            {/* Pre-launch / Inactive State */}
             {!cameraActive && !capturedImage && (
               <div style={{
                 position: "absolute", inset: 0,
                 display: "flex", flexDirection: "column",
                 alignItems: "center", justifyContent: "center",
                 gap: "1.5rem", padding: "2rem",
+                background: "radial-gradient(circle at center, rgba(20,20,24,0.8) 0%, rgba(5,5,7,0.98) 100%)",
               }}>
                 {permission === "denied" ? (
-                  <>
-                    <div style={{ width: "64px", height: "64px", background: "rgba(224,82,82,0.15)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <CameraOff size={28} style={{ color: "var(--color-red)" }} />
+                  <div style={{ textAlign: "center", maxWidth: "380px" }}>
+                    <div style={{ width: "68px", height: "68px", background: "rgba(239,68,68,0.12)", border: "1px solid rgba(239,68,68,0.3)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 1.25rem" }}>
+                      <CameraOff size={30} style={{ color: "#ef4444" }} />
                     </div>
-                    <div style={{ textAlign: "center" }}>
-                      <h3 style={{ fontFamily: "var(--font-playfair), serif", fontSize: "1.3rem", color: "#fff", marginBottom: "0.5rem" }}>Camera Access Denied</h3>
-                      <p style={{ fontSize: "0.875rem", color: "rgba(255,255,255,0.5)", maxWidth: "300px", lineHeight: 1.6 }}>{cameraError}</p>
-                      <p style={{ fontSize: "0.8rem", color: "rgba(255,255,255,0.35)", maxWidth: "280px", marginTop: "0.5rem" }}>
-                        To fix: open browser Settings → Site Settings → Camera → Allow for this site.
-                      </p>
+                    <h3 style={{ fontFamily: "var(--font-playfair), serif", fontSize: "1.4rem", color: "#fff", marginBottom: "0.5rem" }}>Camera Access Denied</h3>
+                    <p style={{ fontSize: "0.85rem", color: "rgba(255,255,255,0.6)", lineHeight: 1.6, marginBottom: "1rem" }}>{cameraError}</p>
+                    <div style={{ padding: "0.85rem", background: "rgba(255,255,255,0.04)", borderRadius: "10px", fontSize: "0.78rem", color: "rgba(255,255,255,0.5)", lineHeight: 1.5, textAlign: "left", marginBottom: "1.25rem" }}>
+                      <strong>To unlock:</strong> Click the camera icon 🔒 in your browser URL address bar, toggle Camera permissions to &quot;Allow&quot;, and refresh this page.
                     </div>
-                    <Link href="/tutorials" style={{ padding: "0.75rem 1.5rem", background: "rgba(255,255,255,0.1)", border: "1px solid rgba(255,255,255,0.2)", borderRadius: "10px", color: "#fff", fontSize: "0.875rem" }}>
-                      Watch Tutorial Instead
-                    </Link>
-                  </>
+                    <button
+                      onClick={startCamera}
+                      style={{ padding: "0.75rem 1.75rem", background: "var(--color-accent, #c9a96e)", color: "#000", fontWeight: 600, borderRadius: "10px", border: "none", cursor: "pointer", fontSize: "0.875rem" }}
+                    >
+                      Try Connecting Again
+                    </button>
+                  </div>
                 ) : (
-                  <>
-                    <div style={{ width: "80px", height: "80px", background: "rgba(201,169,110,0.15)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                      <Camera size={36} style={{ color: "var(--color-accent)" }} />
+                  <div style={{ textAlign: "center", maxWidth: "420px" }}>
+                    <div style={{ width: "80px", height: "80px", background: "rgba(201,169,110,0.12)", border: "1px solid rgba(201,169,110,0.3)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", margin: "0 auto 1.25rem" }}>
+                      <Camera size={38} style={{ color: "var(--color-accent, #c9a96e)" }} />
                     </div>
-                    <div style={{ textAlign: "center" }}>
-                      <h3 style={{ fontFamily: "var(--font-playfair), serif", fontSize: "1.5rem", color: "#fff", marginBottom: "0.5rem" }}>Camera Studio</h3>
-                      <p style={{ fontSize: "0.875rem", color: "rgba(255,255,255,0.5)", maxWidth: "300px", lineHeight: 1.6 }}>
-                        {selectedPose
-                          ? `Ready to guide you through: "${selectedPose.name}"`
-                          : "Select a pose from the panel, then start your camera."}
-                      </p>
-                      <p style={{ fontSize: "0.75rem", color: "rgba(201,169,110,0.6)", marginTop: "0.5rem" }}>
-                        Real-time AI pose detection powered by MediaPipe
-                      </p>
-                    </div>
+                    <h2 style={{ fontFamily: "var(--font-playfair), serif", fontSize: "1.8rem", color: "#fff", marginBottom: "0.5rem" }}>
+                      Priority Pose Studio
+                    </h2>
+                    <p style={{ fontSize: "0.88rem", color: "rgba(255,255,255,0.6)", lineHeight: 1.6, marginBottom: "0.5rem" }}>
+                      {selectedPose ? `Target Pose: "${selectedPose.name}"` : "Select a pose to begin your guided photoshoot"}
+                    </p>
+                    <p style={{ fontSize: "0.78rem", color: "rgba(201,169,110,0.8)", marginBottom: "1.75rem" }}>
+                      Real-time client-side MediaPipe landmark intelligence · Zero video upload
+                    </p>
                     {cameraError && (
-                      <div style={{ padding: "0.75rem 1rem", background: "rgba(224,82,82,0.15)", border: "1px solid rgba(224,82,82,0.3)", borderRadius: "8px", fontSize: "0.8rem", color: "#ff8080", textAlign: "center", maxWidth: "300px" }}>
+                      <div style={{ padding: "0.75rem 1rem", background: "rgba(239,68,68,0.12)", border: "1px solid rgba(239,68,68,0.3)", borderRadius: "8px", fontSize: "0.8rem", color: "#ff8080", textAlign: "center", marginBottom: "1rem" }}>
                         {cameraError}
                       </div>
                     )}
                     <button
                       onClick={startCamera}
                       style={{
-                        display: "flex", alignItems: "center", gap: "0.5rem",
-                        padding: "0.875rem 2rem",
-                        background: "var(--color-accent)", color: "#0a0a0a",
-                        borderRadius: "12px", border: "none", cursor: "pointer",
-                        fontSize: "0.95rem", fontWeight: 600,
+                        display: "inline-flex", alignItems: "center", gap: "0.6rem",
+                        padding: "0.95rem 2.25rem",
+                        background: "var(--color-accent, #c9a96e)", color: "#0a0a0a",
+                        borderRadius: "14px", border: "none", cursor: "pointer",
+                        fontSize: "0.98rem", fontWeight: 700, letterSpacing: "0.02em",
+                        boxShadow: "0 10px 25px rgba(201,169,110,0.25)",
+                        transition: "transform 0.15s ease",
                       }}
                     >
-                      <Camera size={18} />
-                      Start Camera
+                      <Camera size={20} />
+                      Start Camera Studio
                     </button>
-                  </>
+                  </div>
                 )}
               </div>
             )}
 
-            {/* Live video */}
+            {/* Live Video Viewfinder */}
             <video
               ref={videoRef}
               style={{
                 width: "100%", height: "100%",
                 objectFit: "cover",
-                transform: facing === "user" ? "scaleX(-1)" : "none",
+                transform: facing === "user" && isMirrored ? "scaleX(-1)" : "none",
                 display: cameraActive && !capturedImage ? "block" : "none",
               }}
               playsInline
               muted
             />
 
-            {/* Real-time skeleton overlay canvas */}
+            {/* Real-time Skeleton & HUD Canvas */}
             <canvas
               ref={overlayCanvasRef}
               style={{
                 position: "absolute", inset: 0,
                 width: "100%", height: "100%",
                 objectFit: "cover",
-                transform: "none",  // coords already mirrored in drawSkeleton
                 display: cameraActive && !capturedImage ? "block" : "none",
                 pointerEvents: "none",
               }}
             />
 
-            {/* Captured photo */}
+            {/* Captured Photo View */}
             {capturedImage && (
               <img
                 src={capturedImage}
-                alt="Captured pose"
+                alt="Captured photography pose"
                 style={{ width: "100%", height: "100%", objectFit: "cover", display: "block" }}
               />
             )}
 
-            {/* Hidden canvas for photo capture */}
             <canvas ref={canvasRef} style={{ display: "none" }} />
 
-            {/* Grid overlay */}
+            {/* Rule-of-Thirds Photographic Grid */}
             {cameraActive && !capturedImage && showGuideLines && (
               <div style={{
                 position: "absolute", inset: 0, pointerEvents: "none",
-                backgroundImage: "linear-gradient(rgba(201, 169, 110, 0.12) 1px, transparent 1px), linear-gradient(90deg, rgba(201, 169, 110, 0.12) 1px, transparent 1px)",
+                backgroundImage: "linear-gradient(rgba(201, 169, 110, 0.14) 1px, transparent 1px), linear-gradient(90deg, rgba(201, 169, 110, 0.14) 1px, transparent 1px)",
                 backgroundSize: "33.33% 33.33%",
               }} />
             )}
 
-            {/* AI model status badge */}
+            {/* Framing Box Safe Area Indicator */}
+            {cameraActive && !capturedImage && framingInfo && (
+              <div style={{
+                position: "absolute",
+                top: "1.25rem", left: "50%", transform: "translateX(-50%)",
+                display: "flex", alignItems: "center", gap: "0.5rem",
+                padding: "0.45rem 0.95rem",
+                background: framingInfo.isOptimal ? "rgba(16,185,129,0.85)" : "rgba(20,20,24,0.88)",
+                border: `1px solid ${framingInfo.isOptimal ? "rgba(16,185,129,0.4)" : "rgba(201,169,110,0.3)"}`,
+                backdropFilter: "blur(12px)",
+                borderRadius: "30px",
+                fontSize: "0.76rem", fontWeight: 600,
+                color: framingInfo.isOptimal ? "#fff" : "rgba(255,255,255,0.9)",
+                zIndex: 30,
+              }}>
+                {framingInfo.isOptimal ? <CheckCircle2 size={13} /> : <AlertTriangle size={13} style={{ color: "var(--color-accent, #c9a96e)" }} />}
+                <span>{framingInfo.message}</span>
+              </div>
+            )}
+
+            {/* Top-Right Status Diagnostics (Orientation & Lighting & Model) */}
             {cameraActive && !capturedImage && (
-              <div style={{ position: "absolute", top: "1rem", right: "1rem" }}>
+              <div style={{ position: "absolute", top: "1.25rem", right: "1.25rem", display: "flex", flexDirection: "column", gap: "0.4rem", alignItems: "flex-end", zIndex: 30 }}>
+                {/* MediaPipe Engine Status */}
                 <div style={{
-                  background: "rgba(10,10,10,0.85)", backdropFilter: "blur(12px)",
-                  border: `1px solid ${detectorStatus === "detecting" ? "rgba(82,196,122,0.4)" : detectorStatus === "loading" ? "rgba(201,169,110,0.4)" : "rgba(255,255,255,0.15)"}`,
-                  borderRadius: "8px", padding: "0.375rem 0.75rem",
-                  fontSize: "0.72rem",
-                  color: detectorStatus === "detecting" ? "var(--color-green)" : detectorStatus === "loading" ? "var(--color-accent)" : "rgba(255,255,255,0.5)",
-                  display: "flex", alignItems: "center", gap: "0.375rem",
+                  background: "rgba(10,10,12,0.85)", backdropFilter: "blur(12px)",
+                  border: `1px solid ${detectorStatus === "detecting" ? "rgba(16,185,129,0.4)" : detectorStatus === "loading" ? "rgba(201,169,110,0.4)" : "rgba(255,255,255,0.15)"}`,
+                  borderRadius: "8px", padding: "0.35rem 0.75rem",
+                  fontSize: "0.72rem", fontWeight: 500,
+                  color: detectorStatus === "detecting" ? "var(--color-green, #10b981)" : detectorStatus === "loading" ? "var(--color-accent, #c9a96e)" : "rgba(255,255,255,0.5)",
+                  display: "flex", alignItems: "center", gap: "0.4rem",
                 }}>
                   {detectorStatus === "loading" && <Loader2 size={11} style={{ animation: "spin 1s linear infinite" }} />}
-                  {detectorLabel(detectorStatus)}
+                  {detectorStatus === "detecting" ? (landmarksVisible ? "Body Tracked (33 pts)" : "Searching for Body…") : detectorStatus === "loading" ? "Loading AI…" : detectorStatus === "error" ? (detectorError ? `AI Error: ${detectorError.slice(0, 24)}…` : "AI Unavailable") : "AI Standby"}
                 </div>
+
+                {/* Body Orientation */}
+                {classification && landmarksVisible && (
+                  <div style={{
+                    background: "rgba(10,10,12,0.85)", backdropFilter: "blur(12px)",
+                    border: "1px solid rgba(255,255,255,0.12)",
+                    borderRadius: "8px", padding: "0.32rem 0.65rem",
+                    fontSize: "0.68rem", color: "rgba(255,255,255,0.75)",
+                    textTransform: "capitalize",
+                  }}>
+                    Orientation: <strong style={{ color: "var(--color-accent, #c9a96e)" }}>{classification.orientation.replace("_", " ")}</strong>
+                  </div>
+                )}
+
+                {/* Ambient Lighting Indicator */}
+                {isLowLight && (
+                  <div style={{
+                    background: "rgba(239,68,68,0.15)", border: "1px solid rgba(239,68,68,0.35)",
+                    borderRadius: "8px", padding: "0.32rem 0.65rem",
+                    fontSize: "0.68rem", color: "#ff8080",
+                    display: "flex", alignItems: "center", gap: "0.3rem",
+                  }}>
+                    <AlertTriangle size={11} /> Low Light
+                  </div>
+                )}
               </div>
             )}
 
-            {/* Pose score */}
-            {cameraActive && !capturedImage && selectedPose && landmarksVisible && (
-              <div style={{ position: "absolute", top: "1rem", left: "1rem" }}>
+            {/* Top-Left Live Pose Score Ring */}
+            {cameraActive && !capturedImage && landmarksVisible && selectedPose && (
+              <div style={{ position: "absolute", top: "1.25rem", left: "1.25rem", zIndex: 30 }}>
                 <div style={{
-                  background: "rgba(10,10,10,0.85)", backdropFilter: "blur(12px)",
-                  border: `1px solid ${score >= 80 ? "var(--color-green)" : score >= 60 ? "var(--color-accent)" : "var(--color-red)"}`,
-                  borderRadius: "10px", padding: "0.5rem 0.875rem",
-                  fontSize: "1rem", fontWeight: 700,
-                  color: score >= 80 ? "var(--color-green)" : score >= 60 ? "var(--color-accent)" : "var(--color-red)",
+                  background: "rgba(10,10,12,0.88)", backdropFilter: "blur(14px)",
+                  border: `1.5px solid ${getScoreColor(score)}`,
+                  borderRadius: "14px", padding: "0.65rem 1rem",
+                  display: "flex", alignItems: "center", gap: "0.75rem",
+                  boxShadow: `0 4px 20px ${score >= 80 ? "rgba(16,185,129,0.25)" : "rgba(0,0,0,0.5)"}`,
                 }}>
-                  {score}%
+                  <div style={{ position: "relative", width: "42px", height: "42px", display: "flex", alignItems: "center", justifyContent: "center" }}>
+                    <svg viewBox="0 0 36 36" style={{ width: "100%", height: "100%", transform: "rotate(-90deg)" }}>
+                      <path
+                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                        fill="none" stroke="rgba(255,255,255,0.1)" strokeWidth="3"
+                      />
+                      <path
+                        d="M18 2.0845 a 15.9155 15.9155 0 0 1 0 31.831 a 15.9155 15.9155 0 0 1 0 -31.831"
+                        fill="none" stroke={getScoreColor(score)} strokeWidth="3"
+                        strokeDasharray={`${score}, 100`}
+                      />
+                    </svg>
+                    <span style={{ position: "absolute", fontSize: "0.78rem", fontWeight: 800, color: getScoreColor(score) }}>
+                      {score}%
+                    </span>
+                  </div>
+                  <div>
+                    <div style={{ fontSize: "0.7rem", color: "rgba(255,255,255,0.5)", textTransform: "uppercase", letterSpacing: "0.06em" }}>
+                      Pose Match
+                    </div>
+                    <div style={{ fontSize: "0.82rem", fontWeight: 700, color: getScoreColor(score) }}>
+                      {score >= 85 ? "Perfect Alignment" : score >= 70 ? "Good Match" : score >= 50 ? "Adjusting Pose" : "Step Into Silhouette"}
+                    </div>
+                  </div>
                 </div>
               </div>
             )}
 
-            {/* Guidance feedback */}
-            {cameraActive && !capturedImage && selectedPose && feedback.length > 0 && detectorReady && (
-              <div style={{ position: "absolute", bottom: "5.5rem", left: "1rem", right: "1rem", display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+            {/* Occlusion Warning Toast */}
+            {cameraActive && !capturedImage && occludedLimbs.length > 0 && landmarksVisible && (
+              <div style={{ position: "absolute", top: "5.5rem", left: "1.25rem", zIndex: 30 }}>
+                <div style={{ background: "rgba(20,20,24,0.85)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "8px", padding: "0.4rem 0.75rem", fontSize: "0.7rem", color: "rgba(255,255,255,0.7)" }}>
+                  Notice: {occludedLimbs.join(" · ")}
+                </div>
+              </div>
+            )}
+
+            {/* Floating Picture-In-Picture (PIP) Reference Model Photography */}
+            {cameraActive && !capturedImage && selectedPose?.imageUrl && showModelPip && (
+              <motion.div
+                initial={{ opacity: 0, scale: 0.9 }}
+                animate={{ opacity: 1, scale: 1 }}
+                style={{
+                  position: "absolute",
+                  bottom: "5.8rem", right: "1.25rem",
+                  width: "125px", height: "185px",
+                  borderRadius: "12px",
+                  overflow: "hidden",
+                  border: "2px solid rgba(201,169,110,0.6)",
+                  boxShadow: "0 10px 30px rgba(0,0,0,0.7)",
+                  zIndex: 35,
+                  background: "#000",
+                }}
+              >
+                <img
+                  src={selectedPose.imageUrl}
+                  alt={selectedPose.name}
+                  style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                />
+                <div style={{
+                  position: "absolute", bottom: 0, insetInline: 0,
+                  padding: "0.3rem 0.4rem",
+                  background: "linear-gradient(transparent, rgba(0,0,0,0.85))",
+                  fontSize: "0.62rem", color: "var(--color-accent, #c9a96e)",
+                  fontWeight: 600, textAlign: "center",
+                }}>
+                  Target Model Photo
+                </div>
+              </motion.div>
+            )}
+
+            {/* Real-Time Actionable Correction Chips */}
+            {cameraActive && !capturedImage && selectedPose && feedback.length > 0 && (
+              <div style={{ position: "absolute", bottom: "5.8rem", left: "1.25rem", right: showModelPip ? "150px" : "1.25rem", display: "flex", flexDirection: "column", gap: "0.45rem", zIndex: 30 }}>
                 <AnimatePresence mode="popLayout">
-                  {feedback.map((fb, i) => (
+                  {feedback.slice(0, 2).map((fb) => (
                     <motion.div
                       key={fb}
-                      initial={{ opacity: 0, y: 10 }}
+                      initial={{ opacity: 0, y: 8 }}
                       animate={{ opacity: 1, y: 0 }}
-                      exit={{ opacity: 0, y: -10 }}
+                      exit={{ opacity: 0, y: -8 }}
                       style={{
-                        background: "rgba(10,10,10,0.88)", backdropFilter: "blur(12px)",
-                        border: "1px solid rgba(255,255,255,0.1)",
-                        borderRadius: "10px", padding: "0.75rem 1rem",
+                        background: "rgba(10,10,14,0.88)", backdropFilter: "blur(14px)",
+                        border: "1px solid rgba(201,169,110,0.25)",
+                        borderRadius: "10px", padding: "0.6rem 0.9rem",
                         fontSize: "0.82rem", color: "#fff",
-                        display: "flex", alignItems: "center", gap: "0.625rem",
+                        display: "flex", alignItems: "center", gap: "0.6rem",
+                        boxShadow: "0 4px 15px rgba(0,0,0,0.4)",
                       }}
                     >
-                      <div style={{ width: "8px", height: "8px", borderRadius: "50%", background: i === 0 ? "var(--color-green)" : "var(--color-accent)", flexShrink: 0 }} />
-                      {fb}
+                      <Sparkles size={14} style={{ color: "var(--color-accent, #c9a96e)", flexShrink: 0 }} />
+                      <span style={{ fontWeight: 500 }}>{fb}</span>
                     </motion.div>
                   ))}
                 </AnimatePresence>
               </div>
             )}
 
-            {/* No body detected hint */}
-            {cameraActive && !capturedImage && selectedPose && detectorStatus === "detecting" && !landmarksVisible && (
-              <div style={{ position: "absolute", bottom: "5.5rem", left: "1rem", right: "1rem" }}>
-                <div style={{ background: "rgba(10,10,10,0.88)", backdropFilter: "blur(12px)", border: "1px solid rgba(255,255,255,0.1)", borderRadius: "10px", padding: "0.75rem 1rem", fontSize: "0.82rem", color: "rgba(255,255,255,0.6)", display: "flex", alignItems: "center", gap: "0.625rem" }}>
-                  <Info size={14} style={{ color: "var(--color-accent)", flexShrink: 0 }} />
-                  Step back until your full body is visible in frame
-                </div>
-              </div>
-            )}
-
-            {/* MediaPipe load error */}
-            {cameraActive && !capturedImage && detectorError && (
-              <div style={{ position: "absolute", bottom: "5.5rem", left: "1rem", right: "1rem" }}>
-                <div style={{ background: "rgba(10,10,10,0.9)", border: "1px solid rgba(224,82,82,0.3)", borderRadius: "10px", padding: "0.75rem 1rem", fontSize: "0.78rem", color: "rgba(255,100,100,0.8)", display: "flex", gap: "0.5rem" }}>
-                  <Info size={13} style={{ flexShrink: 0, marginTop: "1px" }} />
-                  <span>{detectorError} — Camera still works; pose feedback requires internet access for the AI model.</span>
-                </div>
-              </div>
-            )}
-
-            {/* Countdown */}
+            {/* Large Countdown Overlay */}
             <AnimatePresence>
               {countdown !== null && (
                 <motion.div
-                  initial={{ scale: 0.5, opacity: 0 }}
+                  initial={{ scale: 0.4, opacity: 0 }}
                   animate={{ scale: 1, opacity: 1 }}
-                  exit={{ scale: 1.5, opacity: 0 }}
-                  style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.3)" }}
+                  exit={{ scale: 1.6, opacity: 0 }}
+                  style={{ position: "absolute", inset: 0, display: "flex", alignItems: "center", justifyContent: "center", background: "rgba(0,0,0,0.4)", zIndex: 50 }}
                 >
-                  <div style={{ fontSize: "8rem", fontWeight: 900, color: "rgba(201,169,110,0.95)", fontFamily: "var(--font-playfair), serif", textShadow: "0 0 40px rgba(201,169,110,0.5)" }}>
+                  <div style={{ fontSize: "9rem", fontWeight: 900, color: "var(--color-accent, #c9a96e)", fontFamily: "var(--font-playfair), serif", textShadow: "0 0 50px rgba(201,169,110,0.6)" }}>
                     {countdown}
                   </div>
                 </motion.div>
               )}
             </AnimatePresence>
 
-            {/* Camera controls bar */}
+            {/* Viewfinder Glass Toolbar */}
             {(cameraActive || capturedImage) && (
               <div style={{
-                position: "absolute", bottom: 0, left: 0, right: 0,
-                display: "flex", alignItems: "center", justifyContent: "center", gap: "1rem",
-                padding: "1rem",
-                background: "linear-gradient(transparent, rgba(0,0,0,0.8))",
+                position: "absolute", bottom: "1rem", left: "50%", transform: "translateX(-50%)",
+                display: "flex", alignItems: "center", gap: "0.85rem",
+                padding: "0.6rem 1.25rem",
+                background: "rgba(15,15,18,0.85)", backdropFilter: "blur(18px)",
+                border: "1px solid rgba(255,255,255,0.12)",
+                borderRadius: "50px",
+                boxShadow: "0 10px 30px rgba(0,0,0,0.6)",
+                zIndex: 40,
               }}>
                 {!capturedImage ? (
                   <>
+                    {/* Camera Flip */}
                     <button
                       onClick={flipCamera}
-                      style={{ width: "44px", height: "44px", background: "rgba(255,255,255,0.15)", backdropFilter: "blur(10px)", border: "1px solid rgba(255,255,255,0.2)", borderRadius: "50%", cursor: "pointer", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}
-                      title="Flip camera"
+                      style={{ width: "42px", height: "42px", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "50%", cursor: "pointer", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}
+                      title="Flip front/back camera"
                     >
-                      <RotateCcw size={18} />
+                      <RotateCcw size={17} />
                     </button>
+
+                    {/* Timer Selector */}
                     <button
-                      onClick={() => startCountdown(3)}
-                      disabled={countdown !== null}
-                      style={{ width: "64px", height: "64px", background: countdown !== null ? "rgba(255,255,255,0.3)" : "var(--color-accent)", border: "3px solid rgba(255,255,255,0.3)", borderRadius: "50%", cursor: countdown !== null ? "not-allowed" : "pointer", display: "flex", alignItems: "center", justifyContent: "center" }}
-                      title="3-second timer"
+                      onClick={() => setSelectedTimer(selectedTimer === 3 ? 5 : selectedTimer === 5 ? 10 : 3)}
+                      style={{ height: "42px", paddingInline: "0.85rem", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "21px", cursor: "pointer", color: "var(--color-accent, #c9a96e)", fontSize: "0.78rem", fontWeight: 700, display: "flex", alignItems: "center", gap: "0.3rem" }}
+                      title="Switch timer"
                     >
-                      <Timer size={22} color={countdown !== null ? "#888" : "#0a0a0a"} />
+                      <Timer size={14} /> {selectedTimer}s
                     </button>
+
+                    {/* Main Shutter Button */}
+                    <button
+                      onClick={() => startCountdown(selectedTimer)}
+                      disabled={countdown !== null}
+                      style={{
+                        width: "62px", height: "62px",
+                        background: countdown !== null ? "rgba(255,255,255,0.3)" : "radial-gradient(circle, #dfc085 0%, #c9a96e 100%)",
+                        border: "3px solid rgba(255,255,255,0.4)",
+                        borderRadius: "50%", cursor: countdown !== null ? "not-allowed" : "pointer",
+                        display: "flex", alignItems: "center", justifyContent: "center",
+                        boxShadow: "0 0 20px rgba(201,169,110,0.4)",
+                      }}
+                      title="Capture with countdown"
+                    >
+                      <div style={{ width: "22px", height: "22px", background: "#000", borderRadius: "50%" }} />
+                    </button>
+
+                    {/* Instant Snap */}
                     <button
                       onClick={capturePhoto}
-                      style={{ width: "44px", height: "44px", background: "rgba(255,255,255,0.15)", backdropFilter: "blur(10px)", border: "1px solid rgba(255,255,255,0.2)", borderRadius: "50%", cursor: "pointer", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}
-                      title="Capture now"
+                      style={{ width: "42px", height: "42px", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "50%", cursor: "pointer", color: "#fff", display: "flex", alignItems: "center", justifyContent: "center" }}
+                      title="Instant shutter capture"
                     >
-                      <Camera size={18} />
+                      <Camera size={17} />
+                    </button>
+
+                    {/* Audio Sound Toggle */}
+                    <button
+                      onClick={() => setSoundEnabled(!soundEnabled)}
+                      style={{ width: "42px", height: "42px", background: "rgba(255,255,255,0.08)", border: "1px solid rgba(255,255,255,0.12)", borderRadius: "50%", cursor: "pointer", color: soundEnabled ? "var(--color-accent, #c9a96e)" : "rgba(255,255,255,0.4)", display: "flex", alignItems: "center", justifyContent: "center" }}
+                      title="Toggle sound effects"
+                    >
+                      {soundEnabled ? <Volume2 size={16} /> : <VolumeX size={16} />}
                     </button>
                   </>
                 ) : (
                   <>
-                    <button onClick={retakePhoto} style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.75rem 1.5rem", background: "rgba(255,255,255,0.15)", backdropFilter: "blur(10px)", border: "1px solid rgba(255,255,255,0.25)", borderRadius: "10px", cursor: "pointer", color: "#fff", fontSize: "0.875rem", fontWeight: 500 }}>
+                    <button onClick={retakePhoto} style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.7rem 1.4rem", background: "rgba(255,255,255,0.12)", border: "1px solid rgba(255,255,255,0.2)", borderRadius: "25px", cursor: "pointer", color: "#fff", fontSize: "0.85rem", fontWeight: 600 }}>
                       <RotateCcw size={15} /> Retake
                     </button>
-                    <button onClick={savePhoto} style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.75rem 1.5rem", background: "var(--color-accent)", color: "#0a0a0a", border: "none", borderRadius: "10px", cursor: "pointer", fontSize: "0.875rem", fontWeight: 600 }}>
+                    <button onClick={savePhoto} style={{ display: "flex", alignItems: "center", gap: "0.5rem", padding: "0.7rem 1.5rem", background: "var(--color-accent, #c9a96e)", color: "#000", border: "none", borderRadius: "25px", cursor: "pointer", fontSize: "0.85rem", fontWeight: 700 }}>
                       <Download size={15} /> Save Photo
                     </button>
                   </>
@@ -516,133 +726,177 @@ function CameraStudioContent() {
             )}
           </div>
 
-          {/* ─── Right panel ───────────────────────────────────────────────── */}
-          <div style={{ background: "var(--color-surface)", borderLeft: "1px solid var(--color-border)", display: "flex", flexDirection: "column", overflow: "hidden" }}>
+          {/* ─── Right Side Studio Panel (Real Human Photography & Guide) ───────── */}
+          <div style={{ background: "var(--color-surface, #121216)", borderLeft: "1px solid rgba(255,255,255,0.08)", display: "flex", flexDirection: "column", overflow: "hidden" }}>
 
-            {/* Header */}
-            <div style={{ padding: "1rem", borderBottom: "1px solid var(--color-border)" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.75rem" }}>
-                <h2 style={{ fontFamily: "var(--font-playfair), serif", fontSize: "1rem", fontWeight: 700, color: "var(--color-text)" }}>
-                  Camera Studio
+            {/* Top Header */}
+            <div style={{ padding: "1.1rem 1.25rem", borderBottom: "1px solid rgba(255,255,255,0.08)", display: "flex", alignItems: "center", justifyContent: "space-between" }}>
+              <div>
+                <h2 style={{ fontFamily: "var(--font-playfair), serif", fontSize: "1.1rem", fontWeight: 700, color: "#fff" }}>
+                  Studio Director
                 </h2>
-                <Link href="/explore" style={{ fontSize: "0.75rem", color: "var(--color-accent)" }}>Browse Poses</Link>
+                <div style={{ fontSize: "0.72rem", color: "rgba(255,255,255,0.5)" }}>
+                  Photography Pose Guidance
+                </div>
               </div>
-
               <div style={{ display: "flex", gap: "0.5rem" }}>
                 {!cameraActive ? (
-                  <button onClick={startCamera} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.375rem", padding: "0.6rem", background: "var(--color-accent)", color: "#0a0a0a", border: "none", borderRadius: "8px", cursor: "pointer", fontSize: "0.8rem", fontWeight: 600 }}>
-                    <Camera size={14} /> Start Camera
+                  <button onClick={startCamera} style={{ display: "flex", alignItems: "center", gap: "0.35rem", padding: "0.5rem 0.85rem", background: "var(--color-accent, #c9a96e)", color: "#000", border: "none", borderRadius: "8px", cursor: "pointer", fontSize: "0.76rem", fontWeight: 700 }}>
+                    <Camera size={13} /> Open
                   </button>
                 ) : (
-                  <button onClick={stopCamera} style={{ flex: 1, display: "flex", alignItems: "center", justifyContent: "center", gap: "0.375rem", padding: "0.6rem", background: "rgba(224,82,82,0.15)", color: "var(--color-red)", border: "1px solid rgba(224,82,82,0.3)", borderRadius: "8px", cursor: "pointer", fontSize: "0.8rem", fontWeight: 600 }}>
-                    <CameraOff size={14} /> Stop Camera
+                  <button onClick={stopCamera} style={{ display: "flex", alignItems: "center", gap: "0.35rem", padding: "0.5rem 0.85rem", background: "rgba(239,68,68,0.15)", color: "#ef4444", border: "1px solid rgba(239,68,68,0.3)", borderRadius: "8px", cursor: "pointer", fontSize: "0.76rem", fontWeight: 600 }}>
+                    <CameraOff size={13} /> Close
                   </button>
                 )}
               </div>
             </div>
 
-            {/* Selected pose */}
-            <div style={{ padding: "1rem", borderBottom: "1px solid var(--color-border)" }}>
-              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.75rem" }}>
-                <span style={{ fontSize: "0.72rem", fontWeight: 600, color: "var(--color-text-subtle)", textTransform: "uppercase", letterSpacing: "0.06em" }}>Target Pose</span>
-                <button onClick={() => setPosePickerOpen(!posePickerOpen)} style={{ fontSize: "0.75rem", color: "var(--color-accent)", background: "none", border: "none", cursor: "pointer" }}>
-                  {posePickerOpen ? "Close" : "Change"}
+            {/* Selected Human Pose Photography Card */}
+            <div style={{ padding: "1rem", borderBottom: "1px solid rgba(255,255,255,0.08)" }}>
+              <div style={{ display: "flex", alignItems: "center", justifyContent: "space-between", marginBottom: "0.6rem" }}>
+                <span style={{ fontSize: "0.7rem", fontWeight: 700, color: "var(--color-accent, #c9a96e)", textTransform: "uppercase", letterSpacing: "0.06em" }}>Target Reference</span>
+                <button
+                  onClick={() => setPosePickerOpen(!posePickerOpen)}
+                  style={{ fontSize: "0.74rem", color: "var(--color-accent, #c9a96e)", background: "none", border: "none", cursor: "pointer", fontWeight: 600 }}
+                >
+                  {posePickerOpen ? "Close Drawer" : "Browse Poses"}
                 </button>
               </div>
 
-              {selectedPose ? (
-                <div style={{ display: "flex", gap: "0.875rem", alignItems: "flex-start", padding: "0.875rem", background: "var(--color-surface-2)", border: "1px solid var(--color-border)", borderRadius: "10px" }}>
-                  <div style={{ width: "60px", height: "80px", flexShrink: 0, background: "var(--color-surface-3)", borderRadius: "6px", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                    {selectedPose.svgIllustration && (
-                      <div style={{ width: "100%", height: "100%", padding: "4px" }} dangerouslySetInnerHTML={{ __html: selectedPose.svgIllustration }} />
+              {selectedPose && (
+                <div style={{ display: "grid", gridTemplateColumns: "80px 1fr", gap: "0.85rem", padding: "0.75rem", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "10px" }}>
+                  <div style={{ height: "110px", borderRadius: "8px", overflow: "hidden", background: "#000", position: "relative" }}>
+                    {selectedPose.imageUrl ? (
+                      <img
+                        src={selectedPose.imageUrl}
+                        alt={selectedPose.name}
+                        style={{ width: "100%", height: "100%", objectFit: "cover" }}
+                      />
+                    ) : (
+                      <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--color-accent, #c9a96e)" }}>
+                        <User size={24} />
+                      </div>
                     )}
                   </div>
-                  <div>
-                    <div style={{ fontSize: "0.85rem", fontWeight: 600, color: "var(--color-text)", marginBottom: "0.25rem" }}>{selectedPose.name}</div>
-                    <div style={{ fontSize: "0.75rem", color: "var(--color-text-muted)", textTransform: "capitalize" }}>
-                      {selectedPose.difficulty} · {selectedPose.cameraAngle?.replace("-", " ")}
+                  <div style={{ display: "flex", flexDirection: "column", justifyContent: "center" }}>
+                    <div style={{ fontSize: "0.86rem", fontWeight: 700, color: "#fff", lineHeight: 1.3, marginBottom: "0.3rem" }}>
+                      {selectedPose.name}
+                    </div>
+                    <div style={{ fontSize: "0.72rem", color: "rgba(255,255,255,0.6)", marginBottom: "0.4rem", textTransform: "capitalize" }}>
+                      {selectedPose.difficulty} · {selectedPose.cameraAngle?.replace("-", " ")} angle
+                    </div>
+                    <div style={{ display: "flex", flexWrap: "wrap", gap: "0.3rem" }}>
+                      {selectedPose.categories.slice(0, 2).map((c) => (
+                        <span key={c} style={{ fontSize: "0.65rem", padding: "0.15rem 0.45rem", background: "rgba(201,169,110,0.12)", color: "var(--color-accent, #c9a96e)", borderRadius: "4px" }}>
+                          #{c}
+                        </span>
+                      ))}
                     </div>
                   </div>
-                </div>
-              ) : (
-                <div style={{ padding: "1.25rem", textAlign: "center", background: "var(--color-surface-2)", border: "1px dashed var(--color-border)", borderRadius: "10px" }}>
-                  <p style={{ fontSize: "0.8rem", color: "var(--color-text-muted)" }}>No pose selected. Pick one below.</p>
                 </div>
               )}
             </div>
 
-            {/* Pose picker */}
+            {/* Pose Picker Carousel / Drawer */}
             {posePickerOpen && (
               <div style={{ flex: 1, overflowY: "auto", padding: "0.75rem" }}>
+                <div style={{ fontSize: "0.72rem", color: "rgba(255,255,255,0.5)", marginBottom: "0.6rem" }}>
+                  Select from 30 Professional Reference Poses:
+                </div>
                 <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-                  {POSES.slice(0, 15).map((pose) => (
+                  {POSES.map((pose) => (
                     <button
                       key={pose.id}
                       onClick={() => { setSelectedPose(pose); setPosePickerOpen(false); }}
                       style={{
                         display: "flex", gap: "0.75rem", alignItems: "center",
-                        padding: "0.75rem",
-                        background: selectedPose?.id === pose.id ? "rgba(201,169,110,0.1)" : "var(--color-surface-2)",
-                        border: `1px solid ${selectedPose?.id === pose.id ? "var(--color-accent)" : "var(--color-border)"}`,
+                        padding: "0.6rem",
+                        background: selectedPose?.id === pose.id ? "rgba(201,169,110,0.12)" : "rgba(255,255,255,0.02)",
+                        border: `1px solid ${selectedPose?.id === pose.id ? "var(--color-accent, #c9a96e)" : "rgba(255,255,255,0.06)"}`,
                         borderRadius: "8px", cursor: "pointer", textAlign: "left",
                       }}
                     >
-                      <div style={{ width: "40px", height: "50px", flexShrink: 0, background: "var(--color-surface-3)", borderRadius: "4px", overflow: "hidden", display: "flex", alignItems: "center", justifyContent: "center" }}>
-                        {pose.svgIllustration && (
-                          <div style={{ width: "100%", height: "100%", padding: "2px" }} dangerouslySetInnerHTML={{ __html: pose.svgIllustration }} />
+                      <div style={{ width: "42px", height: "54px", flexShrink: 0, borderRadius: "6px", overflow: "hidden", background: "#000" }}>
+                        {pose.imageUrl ? (
+                          <img src={pose.imageUrl} alt={pose.name} style={{ width: "100%", height: "100%", objectFit: "cover" }} />
+                        ) : (
+                          <div style={{ width: "100%", height: "100%", display: "flex", alignItems: "center", justifyContent: "center", color: "var(--color-accent, #c9a96e)" }}>
+                            <User size={16} />
+                          </div>
                         )}
                       </div>
-                      <div>
-                        <div style={{ fontSize: "0.8rem", fontWeight: 500, color: "var(--color-text)", lineHeight: 1.3, marginBottom: "0.15rem" }}>{pose.name}</div>
-                        <div style={{ fontSize: "0.7rem", color: "var(--color-text-muted)", textTransform: "capitalize" }}>{pose.difficulty} · {pose.gender}</div>
+                      <div style={{ flex: 1, minWidth: 0 }}>
+                        <div style={{ fontSize: "0.8rem", fontWeight: 600, color: "#fff", whiteSpace: "nowrap", overflow: "hidden", textOverflow: "ellipsis" }}>
+                          {pose.name}
+                        </div>
+                        <div style={{ fontSize: "0.7rem", color: "rgba(255,255,255,0.5)", textTransform: "capitalize" }}>
+                          {pose.difficulty} · {pose.gender} · {pose.cameraAngle?.replace("-", " ")}
+                        </div>
                       </div>
+                      <ChevronRight size={14} style={{ color: "rgba(255,255,255,0.3)" }} />
                     </button>
                   ))}
                 </div>
               </div>
             )}
 
-            {/* Instructions */}
+            {/* Instruction & Photography Director Panel */}
             {!posePickerOpen && selectedPose && (
               <div style={{ flex: 1, overflowY: "auto", padding: "1rem" }}>
-                <h4 style={{ fontSize: "0.72rem", fontWeight: 600, color: "var(--color-text-subtle)", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: "0.875rem" }}>
-                  Quick Instructions
+                {/* Step-by-Step Directions */}
+                <h4 style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--color-accent, #c9a96e)", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: "0.75rem" }}>
+                  Director Alignment Steps
                 </h4>
-                <ol style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.5rem" }}>
-                  {selectedPose.stepByStep.slice(0, 5).map((step, i) => (
-                    <li key={i} style={{ display: "flex", gap: "0.625rem", alignItems: "flex-start" }}>
-                      <span style={{ flexShrink: 0, width: "20px", height: "20px", background: "rgba(201,169,110,0.12)", border: "1px solid rgba(201,169,110,0.25)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "0.65rem", fontWeight: 700, color: "var(--color-accent)" }}>
+                <ol style={{ listStyle: "none", display: "flex", flexDirection: "column", gap: "0.55rem", padding: 0, margin: "0 0 1.25rem" }}>
+                  {selectedPose.stepByStep.slice(0, 4).map((step, i) => (
+                    <li key={i} style={{ display: "flex", gap: "0.6rem", alignItems: "flex-start" }}>
+                      <span style={{ flexShrink: 0, width: "18px", height: "18px", background: "rgba(201,169,110,0.15)", border: "1px solid rgba(201,169,110,0.3)", borderRadius: "50%", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "0.62rem", fontWeight: 800, color: "var(--color-accent, #c9a96e)" }}>
                         {i + 1}
                       </span>
-                      <p style={{ fontSize: "0.78rem", color: "var(--color-text-muted)", lineHeight: 1.5 }}>{step}</p>
+                      <p style={{ fontSize: "0.76rem", color: "rgba(255,255,255,0.75)", lineHeight: 1.5, margin: 0 }}>{step}</p>
                     </li>
                   ))}
                 </ol>
 
-                {/* Toggle controls */}
-                <div style={{ marginTop: "1.5rem", display: "flex", flexDirection: "column", gap: "0.5rem" }}>
+                {/* Photographer Tips */}
+                {selectedPose.photographerInstructions && (
+                  <div style={{ marginBottom: "1.25rem", padding: "0.75rem", background: "rgba(255,255,255,0.03)", border: "1px solid rgba(255,255,255,0.08)", borderRadius: "8px" }}>
+                    <div style={{ fontSize: "0.7rem", fontWeight: 700, color: "rgba(255,255,255,0.9)", marginBottom: "0.25rem" }}>
+                      📸 Framing & Angle Tip:
+                    </div>
+                    <div style={{ fontSize: "0.74rem", color: "rgba(255,255,255,0.6)", lineHeight: 1.5 }}>
+                      {selectedPose.photographerInstructions}
+                    </div>
+                  </div>
+                )}
+
+                {/* Studio View Controls */}
+                <h4 style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--color-accent, #c9a96e)", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: "0.75rem" }}>
+                  Studio Overlays
+                </h4>
+                <div style={{ display: "flex", flexDirection: "column", gap: "0.5rem" }}>
                   {[
-                    { label: "Skeleton Overlay", value: showOverlay, set: setShowOverlay },
-                    { label: "Guide Lines", value: showGuideLines, set: setShowGuideLines },
+                    { label: "Dotted Target Skeleton", value: showTargetSkeleton, set: setShowTargetSkeleton },
+                    { label: "Live User Skeleton", value: showUserSkeleton, set: setShowUserSkeleton },
+                    { label: "Model Photo PIP", value: showModelPip, set: setShowModelPip },
+                    { label: "Photographic Guide Grid", value: showGuideLines, set: setShowGuideLines },
+                    { label: "Mirror Viewfinder", value: isMirrored, set: setIsMirrored },
                   ].map(({ label, value, set }) => (
-                    <label key={label} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", cursor: "pointer" }}>
-                      <span style={{ fontSize: "0.8rem", color: "var(--color-text-muted)" }}>{label}</span>
-                      <div onClick={() => set(!value)} style={{ width: "40px", height: "22px", background: value ? "var(--color-accent)" : "var(--color-surface-3)", borderRadius: "11px", position: "relative", cursor: "pointer", transition: "background 0.2s" }}>
-                        <div style={{ position: "absolute", top: "3px", left: value ? "21px" : "3px", width: "16px", height: "16px", background: "#fff", borderRadius: "50%", transition: "left 0.2s" }} />
+                    <label key={label} style={{ display: "flex", alignItems: "center", justifyContent: "space-between", cursor: "pointer", padding: "0.3rem 0" }}>
+                      <span style={{ fontSize: "0.78rem", color: "rgba(255,255,255,0.8)" }}>{label}</span>
+                      <div onClick={() => set(!value)} style={{ width: "36px", height: "20px", background: value ? "var(--color-accent, #c9a96e)" : "rgba(255,255,255,0.15)", borderRadius: "10px", position: "relative", cursor: "pointer", transition: "background 0.2s" }}>
+                        <div style={{ position: "absolute", top: "2px", left: value ? "18px" : "2px", width: "16px", height: "16px", background: "#fff", borderRadius: "50%", transition: "left 0.2s" }} />
                       </div>
                     </label>
                   ))}
                 </div>
 
-                {/* AI status note */}
-                <div style={{ marginTop: "1.25rem", padding: "0.875rem", background: "rgba(201,169,110,0.08)", border: "1px solid rgba(201,169,110,0.2)", borderRadius: "8px", fontSize: "0.72rem", color: "var(--color-text-muted)", lineHeight: 1.5, display: "flex", gap: "0.5rem" }}>
-                  <Info size={12} style={{ color: "var(--color-accent)", flexShrink: 0, marginTop: "1px" }} />
+                {/* Privacy & Safety Guarantee */}
+                <div style={{ marginTop: "1.25rem", padding: "0.75rem", background: "rgba(201,169,110,0.06)", border: "1px solid rgba(201,169,110,0.2)", borderRadius: "8px", fontSize: "0.7rem", color: "rgba(255,255,255,0.55)", lineHeight: 1.5, display: "flex", gap: "0.5rem" }}>
+                  <Info size={13} style={{ color: "var(--color-accent, #c9a96e)", flexShrink: 0, marginTop: "1px" }} />
                   <span>
-                    {detectorStatus === "loading" && "Loading MediaPipe AI model — requires internet connection…"}
-                    {detectorStatus === "ready" && "MediaPipe loaded. Start camera to begin detection."}
-                    {detectorStatus === "detecting" && (landmarksVisible ? "Real-time body detection active. Score and feedback update as you move." : "Waiting for body landmarks — step back so your full body is visible.")}
-                    {detectorStatus === "error" && `AI model unavailable. ${detectorError || ""}`}
-                    {detectorStatus === "idle" && "MediaPipe Pose Landmarker — real-time AI body detection."}
+                    Privacy First: Landmark calculations and scoring occur 100% locally on your device browser. Camera footage is never recorded or streamed to remote servers.
                   </span>
                 </div>
               </div>
@@ -653,8 +907,8 @@ function CameraStudioContent() {
 
       <style>{`
         @keyframes spin { from { transform: rotate(0deg); } to { transform: rotate(360deg); } }
-        @media (max-width: 768px) {
-          .camera-layout { grid-template-columns: 1fr !important; grid-template-rows: 60vh auto; height: auto !important; }
+        @media (max-width: 900px) {
+          .camera-layout { grid-template-columns: 1fr !important; grid-template-rows: 62vh auto !important; height: auto !important; }
         }
       `}</style>
     </>
@@ -663,7 +917,7 @@ function CameraStudioContent() {
 
 export default function CameraStudioPage() {
   return (
-    <Suspense fallback={<div style={{ background: "#000", minHeight: "100vh" }} />}>
+    <Suspense fallback={<div style={{ background: "#060608", minHeight: "100vh" }} />}>
       <CameraStudioContent />
     </Suspense>
   );

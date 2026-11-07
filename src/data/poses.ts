@@ -106,6 +106,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-001",
     slug: "confident-standing-hands-in-pockets",
+    imageUrl: "https://images.unsplash.com/photo-1507003211169-0a1dd7228f2d?auto=format&fit=crop&w=800&q=80",
     name: "Confident Standing – Hands in Pockets",
     description: "A timeless, relaxed standing pose with hands casually tucked into pockets. Works universally for casual, street, and professional photography.",
     gender: "male",
@@ -155,6 +156,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-002",
     slug: "arms-crossed-standing",
+    imageUrl: "https://images.unsplash.com/photo-1534528741775-53994a69daeb?auto=format&fit=crop&w=800&q=80",
     name: "Arms Crossed — Power Stance",
     description: "Strong, authoritative standing pose with arms crossed. Ideal for professional headshots and editorial fashion.",
     gender: "unisex",
@@ -203,6 +205,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-003",
     slug: "over-shoulder-glance",
+    imageUrl: "https://images.unsplash.com/photo-1517841905240-472988babdf9?auto=format&fit=crop&w=800&q=80",
     name: "Over-the-Shoulder Glance",
     description: "Turn away from the camera and look back over one shoulder. Creates mystery and elegance. Works beautifully for fashion and travel photography.",
     gender: "female",
@@ -254,6 +257,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-004",
     slug: "sitting-steps-casual",
+    imageUrl: "https://images.unsplash.com/photo-1492562080023-ab3db95bfbce?auto=format&fit=crop&w=800&q=80",
     name: "Sitting on Steps — Casual",
     description: "Sit naturally on stairs or a raised surface with arms resting on knees. Perfect for outdoor, urban, and casual lifestyle photography.",
     gender: "unisex",
@@ -302,6 +306,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-005",
     slug: "sitting-ground-knees-up",
+    imageUrl: "https://images.unsplash.com/photo-1524504388940-b1c1722653e1?auto=format&fit=crop&w=800&q=80",
     name: "Ground Sit — Knees Up",
     description: "Sit on the ground with one or both knees pulled up. Extremely versatile for outdoor, travel, and lifestyle photography.",
     gender: "female",
@@ -352,6 +357,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-006",
     slug: "walking-fashion-week",
+    imageUrl: "https://images.unsplash.com/photo-1509631179647-0177331693ae?auto=format&fit=crop&w=800&q=80",
     name: "Walking Fashion Week",
     description: "A purposeful, confident walk toward the camera. Exudes power and style. Perfect for fashion editorial and street style photography.",
     gender: "unisex",
@@ -401,6 +407,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-007",
     slug: "hand-in-hair-windswept",
+    imageUrl: "https://images.unsplash.com/photo-1531746020798-e6953c6e8e04?auto=format&fit=crop&w=800&q=80",
     name: "Hand in Hair — Windswept Look",
     description: "Run one or both hands through your hair for a natural, effortless editorial look. Works for both men and women.",
     gender: "unisex",
@@ -452,6 +459,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-008",
     slug: "professional-headshot-classic",
+    imageUrl: "https://images.unsplash.com/photo-1560250097-0b93528c311a?auto=format&fit=crop&w=800&q=80",
     name: "Classic Professional Headshot",
     description: "The gold standard for LinkedIn, corporate profiles, and professional headshots. Clean, confident, and universally appropriate.",
     gender: "unisex",
@@ -501,6 +509,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-009",
     slug: "desk-leaning-professional",
+    imageUrl: "https://images.unsplash.com/photo-1573496359142-b8d87734a5a2?auto=format&fit=crop&w=800&q=80",
     name: "Desk Leaning — Office Professional",
     description: "Leaning against a desk or table for a confident, approachable corporate look.",
     gender: "unisex",
@@ -552,6 +561,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-010",
     slug: "arms-wide-open-travel",
+    imageUrl: "https://images.unsplash.com/photo-1469854523086-cc02fe5d8800?auto=format&fit=crop&w=800&q=80",
     name: "Arms Wide Open — Travel",
     description: "Stand with arms spread wide, embracing the scenery. A classic travel photography pose full of joy and freedom.",
     gender: "unisex",
@@ -600,6 +610,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-011",
     slug: "looking-away-travel-contemplative",
+    imageUrl: "https://images.unsplash.com/photo-1488161628813-04466f872be2?auto=format&fit=crop&w=800&q=80",
     name: "Contemplative Gaze — Travel",
     description: "Look away from the camera into the landscape. Creates a cinematic, magazine-worthy travel photograph.",
     gender: "unisex",
@@ -650,6 +661,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-012",
     slug: "beach-walking-waves",
+    imageUrl: "https://images.unsplash.com/photo-1507525428034-b723cf961d3e?auto=format&fit=crop&w=800&q=80",
     name: "Walking Along the Shoreline",
     description: "Walk along the water's edge with waves washing around your feet. Effortlessly beautiful and candid.",
     gender: "female",
@@ -699,6 +711,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-013",
     slug: "gym-flex-bicep",
+    imageUrl: "https://images.unsplash.com/photo-1581009146145-b5ef050c2e1e?auto=format&fit=crop&w=800&q=80",
     name: "Gym Flex — Classic Bicep Pose",
     description: "The timeless gym bicep flex. Works best after a pump for maximum definition. Great for fitness and gym progress photography.",
     gender: "male",
@@ -749,6 +762,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-014",
     slug: "couple-forehead-touch",
+    imageUrl: "https://images.unsplash.com/photo-1516589178581-6cd7833ae3b2?auto=format&fit=crop&w=800&q=80",
     name: "Couple — Forehead Touch",
     description: "Both partners bring foreheads together in a tender, intimate moment. One of the most romantic and timeless couple poses.",
     gender: "unisex",
@@ -796,6 +810,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-015",
     slug: "couple-walking-together",
+    imageUrl: "https://images.unsplash.com/photo-1529333166437-7750a6dd5a70?auto=format&fit=crop&w=800&q=80",
     name: "Couple — Walking Together",
     description: "Walk together holding hands. Natural, joyful, and perfect for outdoor couple photography.",
     gender: "unisex",
@@ -844,6 +859,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-016",
     slug: "mirror-selfie-outfit-check",
+    imageUrl: "https://images.unsplash.com/photo-1515886657613-9f3515b0c78f?auto=format&fit=crop&w=800&q=80",
     name: "Mirror Selfie — Outfit Check",
     description: "The classic full-body mirror selfie showing off the outfit. Essential for fashion and lifestyle content.",
     gender: "unisex",
@@ -895,6 +911,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-017",
     slug: "chin-up-editorial-look",
+    imageUrl: "https://images.unsplash.com/photo-1529626455594-4ff0802cfb7e?auto=format&fit=crop&w=800&q=80",
     name: "Chin Up — Editorial Look",
     description: "Face angled upward, chin raised. Dramatic, powerful, editorial. Perfect for strong fashion statements.",
     gender: "female",
@@ -942,6 +959,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-018",
     slug: "sitting-back-to-camera",
+    imageUrl: "https://images.unsplash.com/photo-1508214751196-bcfd4ca60f91?auto=format&fit=crop&w=800&q=80",
     name: "Sitting — Back to Camera",
     description: "Sit with your back to the camera, looking at the scene. Mysterious, cinematic, and beautifully compositional.",
     gender: "unisex",
@@ -991,6 +1009,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-019",
     slug: "casual-leaning-wall-street",
+    imageUrl: "https://images.unsplash.com/photo-1519085360753-af0119f7cbe7?auto=format&fit=crop&w=800&q=80",
     name: "Casual Lean — Street Wall",
     description: "Lean against an interesting wall — textured, painted, or architectural. Effortlessly cool for street and college photography.",
     gender: "unisex",
@@ -1042,6 +1061,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-020",
     slug: "hands-on-face-portrait",
+    imageUrl: "https://images.unsplash.com/photo-1544005313-94ddf0286df2?auto=format&fit=crop&w=800&q=80",
     name: "Hands Framing Face — Portrait",
     description: "Use both hands to frame or cup your face. Creates intimate, compelling portrait photography.",
     gender: "female",
@@ -1089,6 +1109,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-021",
     slug: "jumping-joy-outdoor",
+    imageUrl: "https://images.unsplash.com/photo-1517486808906-6ca8b3f04846?auto=format&fit=crop&w=800&q=80",
     name: "Jump for Joy",
     description: "Mid-air jump with arms raised or spread wide. Full of energy and perfect for travel, fashion, and lifestyle photography.",
     gender: "unisex",
@@ -1136,6 +1157,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-022",
     slug: "sitting-coffee-cafe-lifestyle",
+    imageUrl: "https://images.unsplash.com/photo-1501386761578-eac5c94b800a?auto=format&fit=crop&w=800&q=80",
     name: "Café Sitting — Lifestyle Shot",
     description: "Sitting at a café with a coffee cup, looking out the window or at the camera. Warm, lifestyle-focused, and universally relatable.",
     gender: "unisex",
@@ -1182,6 +1204,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-023",
     slug: "traditional-ethnic-standing",
+    imageUrl: "https://images.unsplash.com/photo-1610030469983-98e550d6193c?auto=format&fit=crop&w=800&q=80",
     name: "Traditional Standing — Ethnic Fashion",
     description: "A graceful standing pose designed for traditional and ethnic fashion photography — kurtas, sarees, sherwanis, and more.",
     gender: "unisex",
@@ -1229,6 +1252,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-024",
     slug: "group-friends-laughing",
+    imageUrl: "https://images.unsplash.com/photo-1529156069898-49953e39b3ac?auto=format&fit=crop&w=800&q=80",
     name: "Group — Friends Laughing",
     description: "Capture genuine laughter and energy with a group of friends. Natural, joyful, and full of life.",
     gender: "unisex",
@@ -1275,6 +1299,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-025",
     slug: "model-strong-walk-editorial",
+    imageUrl: "https://images.unsplash.com/photo-1539571696357-5a69c17a67c6?auto=format&fit=crop&w=800&q=80",
     name: "Model Walk — Strong Editorial",
     description: "An intense, editorial model walking pose with strong directional movement and fierce expression.",
     gender: "female",
@@ -1322,6 +1347,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-026",
     slug: "golden-hour-silhouette",
+    imageUrl: "https://images.unsplash.com/photo-1494790108377-be9c29b29330?auto=format&fit=crop&w=800&q=80",
     name: "Golden Hour Silhouette",
     description: "Stand in the golden hour light to create a dramatic silhouette against the sky. Timeless and cinematic.",
     gender: "unisex",
@@ -1369,6 +1395,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-027",
     slug: "reading-book-library",
+    imageUrl: "https://images.unsplash.com/photo-1512820790803-83ca734da794?auto=format&fit=crop&w=800&q=80",
     name: "Reading — Library & Studious",
     description: "A thoughtful, studious pose with a book. Great for college, lifestyle, and intellectual aesthetic photography.",
     gender: "unisex",
@@ -1414,6 +1441,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-028",
     slug: "actor-portfolio-three-quarter",
+    imageUrl: "https://images.unsplash.com/photo-1506794778202-cad84cf45f1d?auto=format&fit=crop&w=800&q=80",
     name: "Actor Portfolio — 3/4 Portrait",
     description: "Classic actor and model portfolio portrait. Clean, professional, versatile 3/4 facial composition.",
     gender: "unisex",
@@ -1461,6 +1489,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-029",
     slug: "night-city-lights-bokeh",
+    imageUrl: "https://images.unsplash.com/photo-1514525253161-7a46d19cd819?auto=format&fit=crop&w=800&q=80",
     name: "Night Photography — City Lights",
     description: "Pose in front of city lights at night. The bokeh background creates a dreamy, cinematic atmosphere.",
     gender: "unisex",
@@ -1507,6 +1536,7 @@ export const POSES: Pose[] = [
   {
     id: "pose-030",
     slug: "yoga-nature-meditation",
+    imageUrl: "https://images.unsplash.com/photo-1506126613408-eca07ce68773?auto=format&fit=crop&w=800&q=80",
     name: "Yoga & Meditation — Nature",
     description: "A peaceful meditation or yoga pose in a natural setting. Perfect for wellness and mindfulness photography.",
     gender: "unisex",
