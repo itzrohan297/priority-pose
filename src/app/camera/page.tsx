@@ -13,7 +13,9 @@ import Link from "next/link";
 import {
   useMediaPipe,
   drawSkeleton,
+  drawReferenceGhost,
   computePoseScore,
+  getReferenceLandmarksForPose,
   type PoseResult,
   type DetectorStatus,
 } from "@/hooks/useMediaPipe";
@@ -64,6 +66,14 @@ function CameraStudioContent() {
 
     if (!showOverlay) return;
 
+    // Retrieve reference landmarks if a pose is selected
+    const refLms = selectedPose ? getReferenceLandmarksForPose(selectedPose.slug) : undefined;
+
+    // Draw ghost reference silhouette overlay if available
+    if (refLms) {
+      drawReferenceGhost(ctx, refLms, facing === "user", overlayCanvas.width, overlayCanvas.height);
+    }
+
     const lms = result.landmarks?.[0];
     if (!lms || lms.length === 0) {
       setLandmarksVisible(false);
@@ -72,12 +82,12 @@ function CameraStudioContent() {
 
     setLandmarksVisible(true);
 
-    // Draw real skeleton
+    // Draw real detected user skeleton
     drawSkeleton(ctx, lms, facing === "user", overlayCanvas.width, overlayCanvas.height);
 
-    // Compute real pose score
-    if (selectedPose && cameraActive) {
-      const { score: s, feedback: fb } = computePoseScore(lms);
+    // Compute real pose score against target reference pose
+    if (cameraActive) {
+      const { score: s, feedback: fb } = computePoseScore(lms, refLms);
       setScore(s);
       setFeedback(fb);
     }
