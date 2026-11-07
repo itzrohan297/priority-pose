@@ -4,8 +4,13 @@ node_modules/
 .env.*
 !.env.example
 .vercel/
+.vercel
+.env*
 out/
 dist/
 coverage/
 *.log
 .DS_Store
+*.tsbuildinfo
+test-results/
+playwright-report/

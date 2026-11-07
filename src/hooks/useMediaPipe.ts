@@ -7,20 +7,47 @@
  *
  * Architecture:
  *   Video frame → PoseLandmarker.detectForVideo → NormalizedLandmarks
- *   → Joint angles → Pose score → Guidance feedback
+ *   → Joint angles → Pose score → Framing & guidance feedback
  */
 "use client";
 
 import { useEffect, useRef, useState, useCallback } from "react";
+import {
+  LM,
+  POSE_CONNECTIONS,
+  type Landmark,
+  type PoseClassification,
+  type PoseMatchResult,
+  type FramingGuidance,
+  type BodyOrientation,
+  comparePoseToReference,
+  classifyPose,
+  calculateAngle,
+  normalizeLandmarks,
+  checkFramingGuidance,
+  detectBodyOrientation,
+  detectOccludedLimbs,
+} from "@/lib/camera/poseMatcher";
+import { getReferenceLandmarksForPose } from "@/data/referencePoses";
 
-// ── Types ─────────────────────────────────────────────────────────────────────
-
-export interface Landmark {
-  x: number;  // 0..1 normalized
-  y: number;  // 0..1 normalized
-  z: number;  // depth (relative)
-  visibility?: number;  // 0..1
-}
+// Re-export core pose matching utilities and types
+export {
+  LM,
+  POSE_CONNECTIONS,
+  type Landmark,
+  type PoseClassification,
+  type PoseMatchResult,
+  type FramingGuidance,
+  type BodyOrientation,
+  comparePoseToReference,
+  classifyPose,
+  calculateAngle,
+  normalizeLandmarks,
+  checkFramingGuidance,
+  detectBodyOrientation,
+  detectOccludedLimbs,
+  getReferenceLandmarksForPose,
+};
 
 export interface PoseResult {
   landmarks: Landmark[][] | null;
@@ -35,44 +62,6 @@ export type DetectorStatus =
   | "detecting"
   | "error"
   | "unsupported";
-
-// MediaPipe PoseLandmarker landmark indices (33-point BlazePose model)
-export const LM = {
-  NOSE: 0,
-  LEFT_EYE_INNER: 1, LEFT_EYE: 2, LEFT_EYE_OUTER: 3,
-  RIGHT_EYE_INNER: 4, RIGHT_EYE: 5, RIGHT_EYE_OUTER: 6,
-  LEFT_EAR: 7, RIGHT_EAR: 8,
-  MOUTH_LEFT: 9, MOUTH_RIGHT: 10,
-  LEFT_SHOULDER: 11, RIGHT_SHOULDER: 12,
-  LEFT_ELBOW: 13, RIGHT_ELBOW: 14,
-  LEFT_WRIST: 15, RIGHT_WRIST: 16,
-  LEFT_PINKY: 17, RIGHT_PINKY: 18,
-  LEFT_INDEX: 19, RIGHT_INDEX: 20,
-  LEFT_THUMB: 21, RIGHT_THUMB: 22,
-  LEFT_HIP: 23, RIGHT_HIP: 24,
-  LEFT_KNEE: 25, RIGHT_KNEE: 26,
-  LEFT_ANKLE: 27, RIGHT_ANKLE: 28,
-  LEFT_HEEL: 29, RIGHT_HEEL: 30,
-  LEFT_FOOT_INDEX: 31, RIGHT_FOOT_INDEX: 32,
-} as const;
-
-// Skeleton connections for drawing
-export const POSE_CONNECTIONS: [number, number][] = [
-  [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER],
-  [LM.LEFT_SHOULDER, LM.LEFT_ELBOW],
-  [LM.LEFT_ELBOW, LM.LEFT_WRIST],
-  [LM.RIGHT_SHOULDER, LM.RIGHT_ELBOW],
-  [LM.RIGHT_ELBOW, LM.RIGHT_WRIST],
-  [LM.LEFT_SHOULDER, LM.LEFT_HIP],
-  [LM.RIGHT_SHOULDER, LM.RIGHT_HIP],
-  [LM.LEFT_HIP, LM.RIGHT_HIP],
-  [LM.LEFT_HIP, LM.LEFT_KNEE],
-  [LM.LEFT_KNEE, LM.LEFT_ANKLE],
-  [LM.RIGHT_HIP, LM.RIGHT_KNEE],
-  [LM.RIGHT_KNEE, LM.RIGHT_ANKLE],
-  [LM.NOSE, LM.LEFT_SHOULDER],
-  [LM.NOSE, LM.RIGHT_SHOULDER],
-];
 
 // ── Hook ──────────────────────────────────────────────────────────────────────
 
@@ -174,7 +163,18 @@ export function useMediaPipe({ enabled, videoRef, onResult }: UseMediaPipeOption
     }
 
     load();
-    return () => { cancelled = true; stopDetection(); };
+    return () => {
+      cancelled = true;
+      stopDetection();
+      if (landmarkerRef.current) {
+        try {
+          (landmarkerRef.current as { close?: () => void })?.close?.();
+        } catch {
+          // Ignore
+        }
+        landmarkerRef.current = null;
+      }
+    };
   }, [enabled, stopDetection]);
 
   // Detection loop
@@ -218,20 +218,25 @@ export function useMediaPipe({ enabled, videoRef, onResult }: UseMediaPipeOption
     }
 
     // Wait briefly for video to be truly playing
+    let onPlayHandler: (() => void) | null = null;
     const tid = setTimeout(() => {
       if (video && video.readyState >= 2) {
         rafRef.current = requestAnimationFrame(detect);
       } else {
-        const onPlay = () => {
+        onPlayHandler = () => {
           rafRef.current = requestAnimationFrame(detect);
-          video?.removeEventListener("playing", onPlay);
+          video?.removeEventListener("playing", onPlayHandler!);
+          onPlayHandler = null;
         };
-        video?.addEventListener("playing", onPlay);
+        video?.addEventListener("playing", onPlayHandler);
       }
     }, 500);
 
     return () => {
       clearTimeout(tid);
+      if (onPlayHandler && video) {
+        video.removeEventListener("playing", onPlayHandler);
+      }
       stopDetection();
     };
   }, [status, enabled, videoRef, onResult, stopDetection]);
@@ -241,6 +246,9 @@ export function useMediaPipe({ enabled, videoRef, onResult }: UseMediaPipeOption
 
 // ── Drawing utilities ─────────────────────────────────────────────────────────
 
+/**
+ * Draws the detected user skeleton with solid lines and joint points.
+ */
 export function drawSkeleton(
   ctx: CanvasRenderingContext2D,
   landmarks: Landmark[],
@@ -256,6 +264,8 @@ export function drawSkeleton(
   });
 
   // Lines
+  ctx.save();
+  ctx.setLineDash([]);
   ctx.strokeStyle = colour;
   ctx.lineWidth = 2.5;
   ctx.lineCap = "round";
@@ -264,7 +274,7 @@ export function drawSkeleton(
     const la = landmarks[a];
     const lb = landmarks[b];
     if (!la || !lb) continue;
-    if ((la.visibility ?? 1) < 0.4 || (lb.visibility ?? 1) < 0.4) continue;
+    if ((la.visibility ?? 1) < 0.35 || (lb.visibility ?? 1) < 0.35) continue;
 
     const pa = px(la);
     const pb = px(lb);
@@ -277,144 +287,202 @@ export function drawSkeleton(
   // Dots on joints
   ctx.fillStyle = dotColour;
   for (const lm of landmarks) {
-    if ((lm.visibility ?? 1) < 0.4) continue;
+    if ((lm.visibility ?? 1) < 0.35) continue;
     const p = px(lm);
     ctx.beginPath();
     ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
     ctx.fill();
   }
+  ctx.restore();
 }
 
-// ── Joint angle utility ───────────────────────────────────────────────────────
+/**
+ * Draws a dotted target skeleton overlay with anatomically correct keypoints:
+ * Head circle/oval, shoulders, elbows, wrists, hips, knees, and ankles.
+ * Changes color to bright emerald green when the user achieves alignment.
+ */
+export function drawDottedTargetSkeleton(
+  ctx: CanvasRenderingContext2D,
+  reference: Landmark[],
+  mirrored: boolean,
+  w: number,
+  h: number,
+  isAligned = false
+) {
+  if (!reference || reference.length === 0) return;
 
-export function angleBetween(
-  a: Landmark,
-  b: Landmark,  // vertex
-  c: Landmark
-): number {
-  const ab = { x: a.x - b.x, y: a.y - b.y };
-  const cb = { x: c.x - b.x, y: c.y - b.y };
-  const dot = ab.x * cb.x + ab.y * cb.y;
-  const cross = ab.x * cb.y - ab.y * cb.x;
-  return (Math.atan2(Math.abs(cross), dot) * 180) / Math.PI;
+  const px = (lm: Landmark) => ({
+    x: mirrored ? (1 - lm.x) * w : lm.x * w,
+    y: lm.y * h,
+  });
+
+  const lineColor = isAligned ? "rgba(16, 185, 129, 0.85)" : "rgba(201, 169, 110, 0.55)";
+  const jointFill = isAligned ? "rgba(16, 185, 129, 0.95)" : "rgba(201, 169, 110, 0.75)";
+  const ringColor = isAligned ? "rgba(16, 185, 129, 0.35)" : "rgba(201, 169, 110, 0.25)";
+
+  ctx.save();
+
+  // 1. Dotted skeleton connections
+  ctx.setLineDash([4, 6]);
+  ctx.strokeStyle = lineColor;
+  ctx.lineWidth = 2.0;
+  ctx.lineCap = "round";
+
+  for (const [a, b] of POSE_CONNECTIONS) {
+    const la = reference[a];
+    const lb = reference[b];
+    if (!la || !lb) continue;
+    if ((la.visibility ?? 1) < 0.3 || (lb.visibility ?? 1) < 0.3) continue;
+
+    const pa = px(la);
+    const pb = px(lb);
+    ctx.beginPath();
+    ctx.moveTo(pa.x, pa.y);
+    ctx.lineTo(pb.x, pb.y);
+    ctx.stroke();
+  }
+
+  // 2. Anatomically correct head contour
+  const nose = reference[LM.NOSE];
+  const ls = reference[LM.LEFT_SHOULDER];
+  const rs = reference[LM.RIGHT_SHOULDER];
+  if (nose && ls && rs) {
+    const pNose = px(nose);
+    const pLS = px(ls);
+    const pRS = px(rs);
+    const headRadius = Math.max(16, Math.hypot(pLS.x - pRS.x, pLS.y - pRS.y) * 0.24);
+
+    ctx.beginPath();
+    ctx.ellipse(pNose.x, pNose.y, headRadius * 0.85, headRadius * 1.1, 0, 0, Math.PI * 2);
+    ctx.strokeStyle = lineColor;
+    ctx.lineWidth = 1.5;
+    ctx.stroke();
+  }
+
+  // 3. Anatomical joint nodes with target rings
+  // Key anatomical joint indices: shoulders, elbows, wrists, hips, knees, ankles
+  const targetJoints = [
+    LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER,
+    LM.LEFT_ELBOW, LM.RIGHT_ELBOW,
+    LM.LEFT_WRIST, LM.RIGHT_WRIST,
+    LM.LEFT_HIP, LM.RIGHT_HIP,
+    LM.LEFT_KNEE, LM.RIGHT_KNEE,
+    LM.LEFT_ANKLE, LM.RIGHT_ANKLE,
+  ];
+
+  ctx.setLineDash([]);
+  for (const idx of targetJoints) {
+    const lm = reference[idx];
+    if (!lm || (lm.visibility ?? 1) < 0.3) continue;
+    const p = px(lm);
+
+    // Outer target ring
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 8, 0, Math.PI * 2);
+    ctx.fillStyle = ringColor;
+    ctx.fill();
+
+    // Inner node
+    ctx.beginPath();
+    ctx.arc(p.x, p.y, 3.5, 0, Math.PI * 2);
+    ctx.fillStyle = jointFill;
+    ctx.fill();
+  }
+
+  ctx.restore();
+}
+
+/**
+ * Ghost reference silhouette overlay.
+ */
+export function drawReferenceGhost(
+  ctx: CanvasRenderingContext2D,
+  reference: Landmark[],
+  mirrored: boolean,
+  w: number,
+  h: number,
+  ghostColour = "rgba(201, 169, 110, 0.28)",
+  ghostDotColour = "rgba(201, 169, 110, 0.45)"
+) {
+  drawSkeleton(ctx, reference, mirrored, w, h, ghostColour, ghostDotColour);
+}
+
+// ── Lighting / Luminance Check ────────────────────────────────────────────────
+
+let sampleCanvas: HTMLCanvasElement | null = null;
+
+/**
+ * Checks frame brightness by sampling a lightweight 32x32 pixel thumbnail.
+ * Completely client-side, runs in under 1ms.
+ */
+export function checkFrameLuminance(video: HTMLVideoElement): { isLowLight: boolean; averageLuminance: number } {
+  try {
+    if (!video || video.readyState < 2 || !video.videoWidth) {
+      return { isLowLight: false, averageLuminance: 128 };
+    }
+
+    if (!sampleCanvas && typeof document !== "undefined") {
+      sampleCanvas = document.createElement("canvas");
+      sampleCanvas.width = 32;
+      sampleCanvas.height = 32;
+    }
+
+    if (!sampleCanvas) {
+      return { isLowLight: false, averageLuminance: 128 };
+    }
+
+    const ctx = sampleCanvas.getContext("2d", { willReadFrequently: true });
+    if (!ctx) return { isLowLight: false, averageLuminance: 128 };
+
+    ctx.drawImage(video, 0, 0, 32, 32);
+    const data = ctx.getImageData(0, 0, 32, 32).data;
+
+    let totalLuma = 0;
+    const pixelCount = data.length / 4;
+    for (let i = 0; i < data.length; i += 4) {
+      // Perceived luminance standard formula: 0.299 R + 0.587 G + 0.114 B
+      totalLuma += 0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2];
+    }
+
+    const avg = totalLuma / pixelCount;
+    return {
+      isLowLight: avg < 42,
+      averageLuminance: Math.round(avg),
+    };
+  } catch {
+    return { isLowLight: false, averageLuminance: 128 };
+  }
 }
 
 // ── Pose similarity scoring ───────────────────────────────────────────────────
 
 /**
  * Computes a 0–100 score comparing detected landmarks against a reference
- * landmark set (normalized x,y). Uses joint-angle comparison on key body
- * joints, weighted by landmark visibility.
+ * landmark set. Uses deterministic joint-angle and normalized position
+ * matching with actionable feedback.
  */
 export function computePoseScore(
   detected: Landmark[],
-  // Reference: flat array of {x,y,z,visibility} in BlazePose order
-  _reference?: Landmark[]
-): { score: number; feedback: string[] } {
-  if (!detected || detected.length < 25) {
-    return { score: 0, feedback: ["Stand further back so your full body is visible"] };
-  }
-
-  const vis = (idx: number) => detected[idx]?.visibility ?? 0;
-  const lm = (idx: number) => detected[idx];
-
-  const feedback: string[] = [];
-  let totalScore = 0;
-  let checks = 0;
-
-  // ── Shoulder level ────────────────────────────────────────────────────────
-  if (vis(LM.LEFT_SHOULDER) > 0.6 && vis(LM.RIGHT_SHOULDER) > 0.6) {
-    const leftShoulder = lm(LM.LEFT_SHOULDER);
-    const rightShoulder = lm(LM.RIGHT_SHOULDER);
-    const shoulderDiff = Math.abs(leftShoulder.y - rightShoulder.y);
-    const shoulderScore = Math.max(0, 100 - shoulderDiff * 400);
-    totalScore += shoulderScore;
-    checks++;
-    if (shoulderDiff > 0.06) {
-      if (leftShoulder.y > rightShoulder.y) {
-        feedback.push("Lower your left shoulder slightly");
-      } else {
-        feedback.push("Lower your right shoulder slightly");
-      }
-    }
-  }
-
-  // ── Head tilt (nose vs ear midpoint) ─────────────────────────────────────
-  if (vis(LM.NOSE) > 0.6 && vis(LM.LEFT_EAR) > 0.5 && vis(LM.RIGHT_EAR) > 0.5) {
-    const nose = lm(LM.NOSE);
-    const earMidX = (lm(LM.LEFT_EAR).x + lm(LM.RIGHT_EAR).x) / 2;
-    const headTilt = Math.abs(nose.x - earMidX);
-    const headScore = Math.max(0, 100 - headTilt * 300);
-    totalScore += headScore;
-    checks++;
-    if (headTilt > 0.04) {
-      if (nose.x < earMidX) {
-        feedback.push("Turn your face slightly to the right");
-      } else {
-        feedback.push("Turn your face slightly to the left");
-      }
-    }
-  }
-
-  // ── Left elbow angle ────────────────────────────────────────────────────
-  if (vis(LM.LEFT_SHOULDER) > 0.6 && vis(LM.LEFT_ELBOW) > 0.6 && vis(LM.LEFT_WRIST) > 0.6) {
-    const elbowAngle = angleBetween(lm(LM.LEFT_SHOULDER), lm(LM.LEFT_ELBOW), lm(LM.LEFT_WRIST));
-    // Ideal range for most standing poses: 150–180° (arm hanging) or 90° (bent)
-    const elbowScore = elbowAngle > 120 ? 90 : Math.max(0, elbowAngle / 120 * 80);
-    totalScore += elbowScore;
-    checks++;
-    if (elbowAngle < 70) {
-      feedback.push("Extend your left arm a bit more");
-    }
-  }
-
-  // ── Right elbow angle ───────────────────────────────────────────────────
-  if (vis(LM.RIGHT_SHOULDER) > 0.6 && vis(LM.RIGHT_ELBOW) > 0.6 && vis(LM.RIGHT_WRIST) > 0.6) {
-    const elbowAngle = angleBetween(lm(LM.RIGHT_SHOULDER), lm(LM.RIGHT_ELBOW), lm(LM.RIGHT_WRIST));
-    const elbowScore = elbowAngle > 120 ? 90 : Math.max(0, elbowAngle / 120 * 80);
-    totalScore += elbowScore;
-    checks++;
-    if (elbowAngle < 70) {
-      feedback.push("Extend your right arm a bit more");
-    }
-  }
-
-  // ── Hip level ─────────────────────────────────────────────────────────────
-  if (vis(LM.LEFT_HIP) > 0.6 && vis(LM.RIGHT_HIP) > 0.6) {
-    const leftHip = lm(LM.LEFT_HIP);
-    const rightHip = lm(LM.RIGHT_HIP);
-    const hipDiff = Math.abs(leftHip.y - rightHip.y);
-    const hipScore = Math.max(0, 100 - hipDiff * 500);
-    totalScore += hipScore;
-    checks++;
-    if (hipDiff > 0.04) {
-      feedback.push("Balance your hips evenly");
-    }
-  }
-
-  // ── Body in frame (not too close, not too far) ────────────────────────────
-  if (vis(LM.NOSE) > 0.5 && vis(LM.LEFT_ANKLE) > 0.4 && vis(LM.RIGHT_ANKLE) > 0.4) {
-    const noseY = lm(LM.NOSE).y;
-    const ankleY = Math.max(lm(LM.LEFT_ANKLE).y, lm(LM.RIGHT_ANKLE).y);
-    const bodyHeight = ankleY - noseY;
-    if (bodyHeight < 0.5) {
-      feedback.push("Step back so your full body fits in frame");
-    } else if (noseY < 0.05) {
-      feedback.push("Move slightly downward or step back");
-    }
-    totalScore += bodyHeight > 0.45 ? 90 : 50;
-    checks++;
-  }
-
-  const finalScore = checks > 0 ? Math.round(totalScore / checks) : 50;
-
-  if (feedback.length === 0) {
-    if (finalScore >= 80) {
-      feedback.push("Great posture! Hold it steady");
-    } else {
-      feedback.push("Looking good — keep your body relaxed");
-    }
-  }
-
-  return { score: Math.min(100, Math.max(0, finalScore)), feedback: feedback.slice(0, 2) };
+  reference?: Landmark[]
+): {
+  score: number;
+  scoreConfidence: number;
+  isScoreAvailable: boolean;
+  feedback: string[];
+  classification?: PoseClassification;
+  isCompleteBody?: boolean;
+  framing?: FramingGuidance;
+  occludedLimbs?: string[];
+} {
+  const result = comparePoseToReference(detected, reference);
+  return {
+    score: result.score,
+    scoreConfidence: result.scoreConfidence,
+    isScoreAvailable: result.isScoreAvailable,
+    feedback: result.feedback,
+    classification: result.classification,
+    isCompleteBody: result.isCompleteBody,
+    framing: result.framing,
+    occludedLimbs: result.occludedLimbs,
+  };
 }

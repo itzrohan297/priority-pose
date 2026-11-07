@@ -2,10 +2,11 @@
 
 import { useState } from "react";
 import Link from "next/link";
+import Image from "next/image";
 import { motion } from "framer-motion";
 import {
-  Camera, ArrowLeft, ArrowRight, BookOpen, ChevronDown, ChevronRight,
-  Heart, Bookmark, Share2, User, AlignLeft, Eye, Info
+  Camera, ChevronRight,
+  Bookmark, AlignLeft, Eye, Info
 } from "lucide-react";
 import type { Pose } from "@/types";
 import PoseCard from "./PoseCard";
@@ -24,6 +25,7 @@ const difficultyColors: Record<string, string> = {
 export default function PoseDetailClient({ pose, similarPoses }: PoseDetailClientProps) {
   const [activeTab, setActiveTab] = useState<"instructions" | "photographer" | "details">("instructions");
   const [saved, setSaved] = useState(false);
+  const [imageError, setImageError] = useState(false);
 
   return (
     <div style={{ maxWidth: "1280px", margin: "0 auto", padding: "2.5rem 1.5rem" }}>
@@ -49,7 +51,27 @@ export default function PoseDetailClient({ pose, similarPoses }: PoseDetailClien
             position: "relative", overflow: "hidden",
             marginBottom: "1rem",
           }}>
-            {pose.svgIllustration ? (
+            {pose.imageUrl && !imageError ? (
+              <>
+                <Image
+                  src={pose.imageUrl}
+                  alt={pose.name}
+                  fill
+                  sizes="(max-width: 768px) 100vw, 50vw"
+                  style={{ objectFit: "cover" }}
+                  onError={() => setImageError(true)}
+                  priority
+                />
+                <div
+                  style={{
+                    position: "absolute",
+                    inset: 0,
+                    background: "linear-gradient(to top, rgba(0,0,0,0.5) 0%, transparent 40%)",
+                    pointerEvents: "none",
+                  }}
+                />
+              </>
+            ) : pose.svgIllustration ? (
               <div
                 style={{ width: "55%", height: "75%", opacity: 0.95 }}
                 dangerouslySetInnerHTML={{ __html: pose.svgIllustration }}
