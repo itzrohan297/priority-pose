@@ -110,6 +110,7 @@ export function createCanonicalBenchmarkDataset(): PoseDataset {
     leaning: samples.filter((s) => s.category === "leaning").length,
     walking: samples.filter((s) => s.category === "walking").length,
     dynamic: samples.filter((s) => s.category === "dynamic").length,
+    supported: samples.filter((s) => s.category === "supported").length,
     unknown: 0,
   };
 

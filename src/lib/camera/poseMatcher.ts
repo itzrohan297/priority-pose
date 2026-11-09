@@ -53,7 +53,7 @@ export const POSE_CONNECTIONS: [number, number][] = [
   [LM.NOSE, LM.RIGHT_SHOULDER],
 ];
 
-export type PoseCategoryType = "standing" | "sitting" | "leaning" | "walking" | "dynamic" | "unknown";
+export type PoseCategoryType = "standing" | "sitting" | "leaning" | "walking" | "dynamic" | "supported" | "unknown";
 export type BodyOrientation = "front" | "three_quarter" | "side_left" | "side_right";
 
 export interface PoseClassification {
@@ -63,6 +63,7 @@ export interface PoseClassification {
   isTorsoUpright: boolean;
   hipKneeAlignment: "extended" | "flexed" | "asymmetric";
   orientation: BodyOrientation;
+  isInsufficientData: boolean;
 }
 
 export interface FramingGuidance {
@@ -150,6 +151,55 @@ export function normalizeLandmarks(landmarks: Landmark[]): Landmark[] {
     z: lm.z !== undefined ? lm.z / scale : undefined,
     visibility: lm.visibility,
   }));
+}
+
+// ── Landmark Vector Mirroring ─────────────────────────────────────────────────
+
+/**
+ * Horizontally mirrors landmark coordinates (x -> 1 - x) and swaps corresponding
+ * left/right anatomical landmark pairs for camera selfie/environment alignment.
+ */
+export function mirrorLandmarks(landmarks: Landmark[]): Landmark[] {
+  if (!landmarks || landmarks.length === 0) return [];
+  const mirrored: Landmark[] = new Array(landmarks.length);
+
+  const swapPairs: [number, number][] = [
+    [LM.LEFT_EYE_INNER, LM.RIGHT_EYE_INNER],
+    [LM.LEFT_EYE, LM.RIGHT_EYE],
+    [LM.LEFT_EYE_OUTER, LM.RIGHT_EYE_OUTER],
+    [LM.LEFT_EAR, LM.RIGHT_EAR],
+    [LM.MOUTH_LEFT, LM.MOUTH_RIGHT],
+    [LM.LEFT_SHOULDER, LM.RIGHT_SHOULDER],
+    [LM.LEFT_ELBOW, LM.RIGHT_ELBOW],
+    [LM.LEFT_WRIST, LM.RIGHT_WRIST],
+    [LM.LEFT_PINKY, LM.RIGHT_PINKY],
+    [LM.LEFT_INDEX, LM.RIGHT_INDEX],
+    [LM.LEFT_THUMB, LM.RIGHT_THUMB],
+    [LM.LEFT_HIP, LM.RIGHT_HIP],
+    [LM.LEFT_KNEE, LM.RIGHT_KNEE],
+    [LM.LEFT_ANKLE, LM.RIGHT_ANKLE],
+    [LM.LEFT_HEEL, LM.RIGHT_HEEL],
+    [LM.LEFT_FOOT_INDEX, LM.RIGHT_FOOT_INDEX],
+  ];
+
+  const swappedIndices = new Set<number>();
+  for (const [left, right] of swapPairs) {
+    swappedIndices.add(left);
+    swappedIndices.add(right);
+    const lmL = landmarks[left];
+    const lmR = landmarks[right];
+    mirrored[left] = lmR ? { ...lmR, x: 1 - lmR.x } : { x: 0, y: 0, visibility: 0 };
+    mirrored[right] = lmL ? { ...lmL, x: 1 - lmL.x } : { x: 0, y: 0, visibility: 0 };
+  }
+
+  for (let i = 0; i < landmarks.length; i++) {
+    if (!swappedIndices.has(i)) {
+      const lm = landmarks[i];
+      mirrored[i] = lm ? { ...lm, x: 1 - lm.x } : { x: 0, y: 0, visibility: 0 };
+    }
+  }
+
+  return mirrored;
 }
 
 // ── Joint Angle Calculation ───────────────────────────────────────────────────
@@ -502,6 +552,24 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
       isTorsoUpright: false,
       hipKneeAlignment: "extended",
       orientation: "front",
+      isInsufficientData: true,
+    };
+  }
+
+  const ls = lms[LM.LEFT_SHOULDER];
+  const rs = lms[LM.RIGHT_SHOULDER];
+  const lh = lms[LM.LEFT_HIP];
+  const rh = lms[LM.RIGHT_HIP];
+
+  if (!isVisible(ls, 0.35) || !isVisible(rs, 0.35) || (!isVisible(lh, 0.3) && !isVisible(rh, 0.3))) {
+    return {
+      type: "unknown",
+      confidence: 0.1,
+      reason: "Critical torso landmarks occluded or out of frame",
+      isTorsoUpright: false,
+      hipKneeAlignment: "extended",
+      orientation: "front",
+      isInsufficientData: true,
     };
   }
 
@@ -509,12 +577,40 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
   const orientationData = detectBodyOrientation(lms);
   const lk = lms[LM.LEFT_KNEE];
   const rk = lms[LM.RIGHT_KNEE];
+  const lw = lms[LM.LEFT_WRIST];
+  const rw = lms[LM.RIGHT_WRIST];
 
   const hasLowerBody = isVisible(lk) || isVisible(rk);
   const spineTilt = angles.spineAngle ?? 0;
   const isUpright = spineTilt < 14;
 
-  // 1. Check Sitting: hips and knees flexed significantly (< 135°)
+  // 1. Check Supported Ground / Meditative Postures (e.g. Lotus, meditation with wide knees)
+  if (hasLowerBody) {
+    const lkAngle = angles.leftKnee;
+    const rkAngle = angles.rightKnee;
+    const lhAngle = angles.leftHip;
+    const rhAngle = angles.rightHip;
+    const isKneeBent = (lkAngle !== null && lkAngle < 135) || (rkAngle !== null && rkAngle < 135);
+    const isHipBent = (lhAngle !== null && lhAngle < 135) || (rhAngle !== null && rhAngle < 135);
+
+    if (isKneeBent && isHipBent && lk && rk) {
+      const kneeSpread = Math.abs(lk.x - rk.x);
+      // Lotus / meditation: knees wide spread (> 0.35 of frame) and low to ground
+      if (kneeSpread > 0.35) {
+        return {
+          type: "supported",
+          confidence: 0.89,
+          reason: "Cross-legged or ground-supported meditative geometry",
+          isTorsoUpright: isUpright,
+          hipKneeAlignment: "flexed",
+          orientation: orientationData.orientation,
+          isInsufficientData: false,
+        };
+      }
+    }
+  }
+
+  // 2. Check Sitting: hips and knees flexed significantly (< 135°)
   if (hasLowerBody) {
     const lkAngle = angles.leftKnee;
     const rkAngle = angles.rightKnee;
@@ -532,11 +628,12 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
         isTorsoUpright: isUpright,
         hipKneeAlignment: "flexed",
         orientation: orientationData.orientation,
+        isInsufficientData: false,
       };
     }
   }
 
-  // 2. Check Leaning: spine tilt >= 14° from vertical
+  // 3. Check Leaning: spine tilt >= 14° from vertical
   if (spineTilt >= 14) {
     return {
       type: "leaning",
@@ -545,10 +642,28 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
       isTorsoUpright: false,
       hipKneeAlignment: "extended",
       orientation: orientationData.orientation,
+      isInsufficientData: false,
     };
   }
 
-  // 3. Check Walking / Dynamic: knee angles, hip angles or leg stride asymmetrical
+  // 4. Check Supported Desk Leaning: moderate tilt (8°..13°) with hands resting forward on surface
+  if (isVisible(lw) && isVisible(rw) && spineTilt >= 8 && spineTilt < 14) {
+    const midShoulderY = (ls.y + rs.y) / 2;
+    const midWristY = (lw.y + rw.y) / 2;
+    if (midWristY > midShoulderY && Math.abs(midWristY - ((lh?.y ?? 0.5) + (rh?.y ?? 0.5)) / 2) < 0.12) {
+      return {
+        type: "supported",
+        confidence: 0.82,
+        reason: "Upper torso supported by hands or arms resting on surface",
+        isTorsoUpright: false,
+        hipKneeAlignment: "extended",
+        orientation: orientationData.orientation,
+        isInsufficientData: false,
+      };
+    }
+  }
+
+  // 4. Check Walking / Dynamic: knee angles, hip angles or leg stride asymmetrical
   if (hasLowerBody) {
     const la = lms[LM.LEFT_ANKLE];
     const ra = lms[LM.RIGHT_ANKLE];
@@ -564,11 +679,12 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
         isTorsoUpright: isUpright,
         hipKneeAlignment: "asymmetric",
         orientation: orientationData.orientation,
+        isInsufficientData: false,
       };
     }
   }
 
-  // 4. Standing: knees and hips extended
+  // 5. Standing: knees and hips extended
   return {
     type: "standing",
     confidence: 0.85,
@@ -576,6 +692,7 @@ export function classifyPose(lms: Landmark[]): PoseClassification {
     isTorsoUpright: isUpright,
     hipKneeAlignment: "extended",
     orientation: orientationData.orientation,
+    isInsufficientData: false,
   };
 }
 
@@ -700,6 +817,13 @@ export function checkBodyCompleteness(
   return { isComplete: true };
 }
 
+export interface PoseMatchOptions {
+  isMirrored?: boolean;
+  requiredLandmarks?: number[];
+  requiredJoints?: (keyof JointAngleSet)[];
+  poseName?: string;
+}
+
 /**
  * Compares detected live landmarks to a reference pose landmark set.
  * Returns a 0..100 similarity score, scoreConfidence, isScoreAvailable,
@@ -708,12 +832,35 @@ export function checkBodyCompleteness(
  */
 export function comparePoseToReference(
   detected: Landmark[],
-  reference?: Landmark[]
+  reference?: Landmark[],
+  options?: PoseMatchOptions
 ): PoseMatchResult {
-  const completeness = checkBodyCompleteness(detected, reference);
-  const classification = classifyPose(detected);
-  const framing = checkFramingGuidance(detected);
-  const occludedLimbs = detectOccludedLimbs(detected);
+  const userLandmarks = options?.isMirrored ? mirrorLandmarks(detected) : detected;
+
+  // Check custom required landmarks if specified
+  if (options?.requiredLandmarks && options.requiredLandmarks.length > 0) {
+    for (const reqIdx of options.requiredLandmarks) {
+      if (!isVisible(userLandmarks[reqIdx], 0.35)) {
+        return {
+          score: 0,
+          scoreConfidence: 0,
+          isScoreAvailable: false,
+          feedback: [`Key joint required for this pose is occluded: ${formatJointName(String(reqIdx))}`],
+          isCompleteBody: false,
+          classification: classifyPose(userLandmarks),
+          matchQuality: "poor",
+          jointDifferences: {},
+          framing: checkFramingGuidance(userLandmarks),
+          occludedLimbs: detectOccludedLimbs(userLandmarks),
+        };
+      }
+    }
+  }
+
+  const completeness = checkBodyCompleteness(userLandmarks, reference);
+  const classification = classifyPose(userLandmarks);
+  const framing = checkFramingGuidance(userLandmarks);
+  const occludedLimbs = detectOccludedLimbs(userLandmarks);
 
   // If completeness check fails, return 0 score honestly
   if (!completeness.isComplete) {
@@ -731,7 +878,7 @@ export function comparePoseToReference(
     };
   }
 
-  const detectedAngles = extractJointAngles(detected, 0.45);
+  const detectedAngles = extractJointAngles(userLandmarks, 0.45);
   const feedback: string[] = [];
   const jointDiffs: Partial<Record<keyof JointAngleSet, number>> = {};
 
@@ -741,7 +888,7 @@ export function comparePoseToReference(
 
   // If no reference is provided, perform anatomical posture analysis
   if (!reference || reference.length === 0) {
-    return evaluateAnatomicalPosture(detected, detectedAngles, classification, framing, occludedLimbs, feedback);
+    return evaluateAnatomicalPosture(userLandmarks, detectedAngles, classification, framing, occludedLimbs, feedback);
   }
 
   // Check if reference has valid visible data (not all zeros or unavailable)
@@ -773,12 +920,14 @@ export function comparePoseToReference(
     }
   }
 
-  const angleKeys: (keyof JointAngleSet)[] = [
-    "leftElbow", "rightElbow",
-    "leftShoulder", "rightShoulder",
-    "leftHip", "rightHip",
-    "leftKnee", "rightKnee",
-  ];
+  const angleKeys: (keyof JointAngleSet)[] = options?.requiredJoints && options.requiredJoints.length > 0
+    ? options.requiredJoints
+    : [
+        "leftElbow", "rightElbow",
+        "leftShoulder", "rightShoulder",
+        "leftHip", "rightHip",
+        "leftKnee", "rightKnee",
+      ];
 
   let totalRefJoints = 0;
   let validMatchedJoints = 0;
@@ -795,7 +944,7 @@ export function comparePoseToReference(
     if (refVal !== null && refConf >= 0.4) {
       totalRefJoints++;
       if (detVal !== null) {
-        const conf = getJointConfidence(detected, key);
+        const conf = getJointConfidence(userLandmarks, key);
         if (conf >= 0.45) {
           const diff = Math.abs(detVal - refVal);
           jointDiffs[key] = diff;
@@ -859,7 +1008,7 @@ export function comparePoseToReference(
   }
 
   // Normalized landmark position distance (for wrist & hand placement)
-  const normDetected = normalizeLandmarks(detected);
+  const normDetected = normalizeLandmarks(userLandmarks);
   const normReference = normalizeLandmarks(reference);
 
   let positionScore: number | null = null;

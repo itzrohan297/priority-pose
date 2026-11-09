@@ -19,6 +19,7 @@ import {
   computePoseScore,
   checkFrameLuminance,
   getReferenceLandmarksForPose,
+  getReferenceRecordForPose,
   type PoseResult,
   type FramingGuidance,
   type PoseClassification,
@@ -145,8 +146,9 @@ function CameraStudioContent() {
       setIsLowLight(luma.isLowLight);
     }
 
-    // Retrieve reference landmarks for the selected pose
-    const refLms = selectedPose ? getReferenceLandmarksForPose(selectedPose.slug) : undefined;
+    // Retrieve reference record and landmarks for the selected pose
+    const refRecord = selectedPose ? getReferenceRecordForPose(selectedPose.slug) : undefined;
+    const refLms = refRecord?.landmarks || (selectedPose ? getReferenceLandmarksForPose(selectedPose.slug) : undefined);
     const mirrored = facing === "user" && isMirrored;
 
     const lms = result.landmarks?.[0];
@@ -164,10 +166,23 @@ function CameraStudioContent() {
 
     setLandmarksVisible(true);
 
-    // Compute real pose score against target reference pose
+    // Compute real pose score against target reference pose with required landmarks and mirroring
     let currentScore = 0;
     if (cameraActive) {
-      const { score: s, scoreConfidence: sConf, isScoreAvailable: sAvail, feedback: fb, framing, classification: cls, occludedLimbs: occ } = computePoseScore(lms, refLms);
+      const {
+        score: s,
+        scoreConfidence: sConf,
+        isScoreAvailable: sAvail,
+        feedback: fb,
+        framing,
+        classification: cls,
+        occludedLimbs: occ
+      } = computePoseScore(lms, refLms, {
+        isMirrored: mirrored,
+        requiredLandmarks: refRecord?.requiredLandmarks,
+        requiredJoints: refRecord?.requiredJoints,
+        poseName: selectedPose?.name,
+      });
       currentScore = s;
       latestScoreRef.current = s;
 
@@ -893,6 +908,16 @@ function CameraStudioContent() {
             {/* Instruction & Photography Director Panel */}
             {!posePickerOpen && selectedPose && (
               <div style={{ flex: 1, overflowY: "auto", padding: "1rem" }}>
+                {/* Reference Provenance & Dataset Badge */}
+                <div style={{ display: "flex", alignItems: "center", gap: "0.5rem", marginBottom: "0.85rem" }}>
+                  <span style={{ fontSize: "0.65rem", padding: "0.2rem 0.5rem", background: "rgba(201,169,110,0.12)", border: "1px solid rgba(201,169,110,0.25)", borderRadius: "4px", color: "var(--color-accent, #c9a96e)", fontWeight: 600 }}>
+                    Reference Dataset v1.0.0
+                  </span>
+                  <span style={{ fontSize: "0.65rem", color: "rgba(255,255,255,0.45)", textTransform: "capitalize" }}>
+                    {getReferenceRecordForPose(selectedPose.slug)?.provenance.replace("-", " ") ?? "synthetic canonical"}
+                  </span>
+                </div>
+
                 {/* Step-by-Step Directions */}
                 <h4 style={{ fontSize: "0.72rem", fontWeight: 700, color: "var(--color-accent, #c9a96e)", textTransform: "uppercase", letterSpacing: "0.06em", marginBottom: "0.75rem" }}>
                   Director Alignment Steps
