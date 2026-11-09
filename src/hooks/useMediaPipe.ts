@@ -20,15 +20,22 @@ import {
   type PoseMatchResult,
   type FramingGuidance,
   type BodyOrientation,
+  type PoseMatchOptions,
   comparePoseToReference,
   classifyPose,
   calculateAngle,
   normalizeLandmarks,
+  mirrorLandmarks,
   checkFramingGuidance,
   detectBodyOrientation,
   detectOccludedLimbs,
 } from "@/lib/camera/poseMatcher";
-import { getReferenceLandmarksForPose } from "@/data/referencePoses";
+import {
+  getReferenceLandmarksForPose,
+  getReferenceRecordForPose,
+  getAllReferenceRecords,
+  POSE_REFERENCE_DATASET,
+} from "@/data/referencePoses";
 
 // Re-export core pose matching utilities and types
 export {
@@ -39,14 +46,19 @@ export {
   type PoseMatchResult,
   type FramingGuidance,
   type BodyOrientation,
+  type PoseMatchOptions,
   comparePoseToReference,
   classifyPose,
   calculateAngle,
   normalizeLandmarks,
+  mirrorLandmarks,
   checkFramingGuidance,
   detectBodyOrientation,
   detectOccludedLimbs,
   getReferenceLandmarksForPose,
+  getReferenceRecordForPose,
+  getAllReferenceRecords,
+  POSE_REFERENCE_DATASET,
 };
 
 export interface PoseResult {
@@ -463,7 +475,8 @@ export function checkFrameLuminance(video: HTMLVideoElement): { isLowLight: bool
  */
 export function computePoseScore(
   detected: Landmark[],
-  reference?: Landmark[]
+  reference?: Landmark[],
+  options?: PoseMatchOptions
 ): {
   score: number;
   scoreConfidence: number;
@@ -474,7 +487,7 @@ export function computePoseScore(
   framing?: FramingGuidance;
   occludedLimbs?: string[];
 } {
-  const result = comparePoseToReference(detected, reference);
+  const result = comparePoseToReference(detected, reference, options);
   return {
     score: result.score,
     scoreConfidence: result.scoreConfidence,

@@ -78,7 +78,7 @@ export function evaluateClassifier(
   classifier: (lms: Landmark[]) => { type: PoseCategoryType }
 ): PoseEvaluationMetrics {
   let correctCount = 0;
-  const classes: PoseCategoryType[] = ["standing", "sitting", "leaning", "walking", "dynamic"];
+  const classes: PoseCategoryType[] = ["standing", "sitting", "leaning", "walking", "dynamic", "supported"];
 
   const matrixMap: Record<PoseCategoryType, { tp: number; fp: number; fn: number; tn: number }> = {
     standing: { tp: 0, fp: 0, fn: 0, tn: 0 },
@@ -86,6 +86,7 @@ export function evaluateClassifier(
     leaning: { tp: 0, fp: 0, fn: 0, tn: 0 },
     walking: { tp: 0, fp: 0, fn: 0, tn: 0 },
     dynamic: { tp: 0, fp: 0, fn: 0, tn: 0 },
+    supported: { tp: 0, fp: 0, fn: 0, tn: 0 },
     unknown: { tp: 0, fp: 0, fn: 0, tn: 0 },
   };
 
