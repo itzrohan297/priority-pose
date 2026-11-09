@@ -1,14 +1,26 @@
 /**
- * types.ts — Priority Pose AI Provider Interfaces & Configuration Types
+ * types.ts — Priority Pose AI Provider Interfaces, Configuration & Health Types
  */
 
 import type { Pose } from "@/types";
 
 export type AIProviderName = "gemini" | "groq" | "openrouter" | "cerebras" | "together" | "local";
 
+export type CircuitBreakerState = "closed" | "open" | "half-open";
+
 export interface AIRecommendationRequest {
   userQuery: string;
   limit?: number;
+  occasion?: string;
+  outfit?: string;
+  location?: string;
+  mood?: string;
+  style?: string;
+  difficulty?: "beginner" | "intermediate" | "advanced";
+  cameraAngle?: string;
+  lighting?: string;
+  groupSize?: "solo" | "couple" | "group";
+  festivalSlug?: string;
 }
 
 export interface AIRecommendationResult {
@@ -19,16 +31,22 @@ export interface AIRecommendationResult {
   fallback: boolean;
   festivalSuggestion?: { slug: string; name: string } | null;
   durationMs?: number;
+  modelId?: string;
+  confidence?: number;
 }
 
 export interface ProviderHealth {
   name: AIProviderName;
   isHealthy: boolean;
-  lastError?: string;
-  lastSuccessAt?: number;
+  circuitState: CircuitBreakerState;
   failureCount: number;
   totalRequests: number;
   totalSuccess: number;
+  cooldownUntil?: number;
+  lastError?: string;
+  lastSuccessAt?: number;
+  lastFailureAt?: number;
+  avgLatencyMs?: number;
 }
 
 export interface ProviderConfig {
@@ -37,6 +55,7 @@ export interface ProviderConfig {
   timeoutMs: number;
   maxRetries: number;
   endpoint?: string;
+  circuitCooldownMs: number;
 }
 
 export interface AIModelResponse {
