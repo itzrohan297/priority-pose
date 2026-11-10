@@ -7,6 +7,7 @@ import { Camera, Instagram, Twitter, Youtube } from "lucide-react";
 const footerLinks = {
   Product: [
     { href: "/explore", label: "Explore Poses" },
+    { href: "/discovery", label: "Pose Discovery" },
     { href: "/ai-finder", label: "AI Pose Finder" },
     { href: "/camera", label: "Camera Studio" },
     { href: "/face-preview", label: "Face Preview" },

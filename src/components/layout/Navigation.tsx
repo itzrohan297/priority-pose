@@ -3,13 +3,13 @@
 import { motion } from "framer-motion";
 import Link from "next/link";
 import { useState } from "react";
-import { Camera, Menu, X, Search, Sparkles, ChevronDown } from "lucide-react";
-import { cn } from "@/lib/utils";
+import { Camera, Menu, X, Search } from "lucide-react";
 
 const navLinks = [
   { href: "/explore", label: "Explore" },
+  { href: "/discovery", label: "Discovery", badge: "NEW" },
   { href: "/ai-finder", label: "AI Finder", badge: "AI" },
-  { href: "/festivals", label: "Festivals", badge: "NEW" },
+  { href: "/festivals", label: "Festivals" },
   { href: "/tutorials", label: "Tutorials" },
 ];
 
